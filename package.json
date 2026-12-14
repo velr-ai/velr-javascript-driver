@@ -1,6 +1,6 @@
 {
   "name": "@velr-ai/velr",
-  "version": "0.2.62",
+  "version": "0.2.70",
   "description": "JavaScript and TypeScript bindings for Velr, an embedded openCypher graph database built on SQLite",
   "license": "MIT",
   "type": "module",
@@ -41,7 +41,7 @@
     "typecheck": "tsc --noEmit",
     "docs:api": "node scripts/api-reference.mjs",
     "docs:check": "node scripts/api-reference.mjs --check",
-    "docs:examples:check": "node --test scripts/check-doc-examples.test.mjs && node scripts/check-doc-examples.mjs --inventory-only",
+    "docs:examples:check": "node --test scripts/check-doc-examples.test.mjs scripts/prepare-public-release.test.mjs && node scripts/check-doc-examples.mjs --inventory-only",
     "docs:test": "node scripts/check-doc-examples.mjs",
     "prebuild": "npm run docs:check",
     "pretest": "npm run docs:check",
@@ -59,19 +59,19 @@
     }
   },
   "optionalDependencies": {
-    "@velr-ai/runtime-darwin-arm64": "0.2.62",
-    "@velr-ai/runtime-darwin-x64": "0.2.62",
-    "@velr-ai/runtime-linux-x64-gnu": "0.2.62",
-    "@velr-ai/runtime-linux-arm64-gnu": "0.2.62",
-    "@velr-ai/runtime-win32-x64-msvc": "0.2.62"
+    "@velr-ai/runtime-darwin-arm64": "0.2.70",
+    "@velr-ai/runtime-darwin-x64": "0.2.70",
+    "@velr-ai/runtime-linux-x64-gnu": "0.2.70",
+    "@velr-ai/runtime-linux-arm64-gnu": "0.2.70",
+    "@velr-ai/runtime-win32-x64-msvc": "0.2.70"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "apache-arrow": "15.0.2",
-    "rimraf": "^6.0.1",
-    "tsup": "^8.3.0",
+    "rimraf": "^6.1.4",
+    "tsup": "^9.0.0",
     "typescript": "^5.7.0",
-    "vitest": "^3.0.0"
+    "vitest": "^5.1.1"
   },
   "keywords": [
     "arrow",

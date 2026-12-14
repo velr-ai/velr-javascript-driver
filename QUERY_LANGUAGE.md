@@ -31,13 +31,13 @@ driver's typed or decoded result APIs to read them.
 | Search indexed entities | `MATCH ... SEARCH ... IN (VECTOR INDEX ... FOR ... LIMIT ...)` or `FULLTEXT INDEX`, with optional `SCORE AS` |
 | Project and transform rows | `WITH`, `RETURN`, `DISTINCT`, `UNWIND` |
 | Order and paginate | `ORDER BY`, `SKIP`, `LIMIT` |
-| Write a graph | `CREATE`, `MERGE`, `SET`, `REMOVE`, `DELETE`, `DETACH DELETE` |
+| Write a graph | `CREATE`, `MERGE`, `SET`, `REMOVE`, `DELETE`, `DETACH DELETE`, `FOREACH` |
 | Combine results | `UNION`, duplicate-preserving `UNION ALL` |
-| Match paths | Variable-length relationships, `shortestPath`, `allShortestPaths` |
+| Match paths | Quantified path patterns, variable-length relationships, `shortestPath`, `allShortestPaths` |
 | Build lists | List literals, list comprehensions, pattern comprehensions, `reduce` |
 | Build maps | Map literals and map projections |
 | Branch on values | `CASE`, comparisons, arithmetic, boolean operators, null tests |
-| Test and count subqueries | `EXISTS { ... }`, `COUNT { ... }` |
+| Test, count, and collect subquery results | `EXISTS { ... }`, `COUNT { ... }`, `COLLECT { ... }` |
 | Execute subqueries | Returning and unit `CALL { ... }` subqueries |
 
 `WHERE` keeps a row only when its predicate is `true`; `false` and `null` do not
@@ -57,6 +57,62 @@ as `(n)` and use `SET` to apply labels or properties. Repeating a relationship
 variable in one `MATCH` produces no matches; use separate `MATCH` clauses to
 reuse that relationship.
 
+Use `FOREACH` to run updates for each item of a list. Each iteration completes
+its updates in order before the next begins. The iterator and variables created
+in the body are local to the loop. An empty or null list leaves the input row in
+scope for later clauses.
+
+```cypher
+MATCH (p:Person {name: 'Alice'})
+FOREACH (label IN ['graph', 'cypher'] | CREATE (p)-[:INTERESTED_IN]->(:Topic {name: label}))
+RETURN p.name
+```
+
+### Quantified path patterns
+
+In `MATCH` and `OPTIONAL MATCH`, wrap a path of one or more fixed-length
+relationships in parentheses and place the quantifier after the closing
+parenthesis. `{2}` repeats the enclosed pattern exactly twice.
+
+```cypher
+MATCH p = ((x)-[r:R]->(y)){2}
+RETURN x, y, r, length(p) AS hops
+```
+
+The end node of each repetition is the start node of the next. Outside the
+quantified pattern, each variable it declares is a list in traversal order.
+For a path through nodes `a`, `b`, and `c`, `x` is `[a, b]`, `y` is `[b, c]`,
+and `r` contains the two relationships. `{1}` also produces lists. A path
+variable such as `p` represents the full matched path.
+
+Use `{m,n}` for an inclusive range, `{m,}` for an open upper bound, or
+`{,n}` for a zero lower bound. `+` means one or more and `*` or `{,}` means
+zero or more. A specified upper bound must be positive and at least as large
+as the lower bound. For a zero lower bound, include a node pattern or another
+segment in the same path so that the path always matches at least one node.
+Zero repetitions produce empty lists. An unmatched `OPTIONAL MATCH` produces
+nulls for its new bindings.
+
+Place a per-repetition `WHERE` after the last node inside the parentheses, or
+write a predicate in a node or relationship pattern within the repeat. For
+example, `(stop WHERE stop.open = true)` filters a node and
+`-[r:NEXT WHERE r.active = true]->` filters a relationship. These predicates see
+the individual nodes and relationships for the current repetition.
+
+```cypher
+MATCH (:Station {name: 'Central'})
+      ((departure)-[:NEXT]->(stop) WHERE stop.open = true){0,3}
+      (arrival:Station)
+RETURN [node IN departure | node.name] AS departures, arrival.name AS arrival
+ORDER BY size(departures)
+```
+
+Concatenate quantified patterns to apply different quantifiers along one path.
+Place legacy variable-length relationships such as `-[:R*1..3]->` in a
+separate `MATCH` clause when the query also uses a quantified path pattern.
+Use the variable-length relationship syntax with `shortestPath` and
+`allShortestPaths`.
+
 ### Lists, maps, and subqueries
 
 ```cypher
@@ -67,6 +123,10 @@ RETURN [x IN range(1, 5) WHERE x % 2 = 1 | x * x] AS oddSquares,
 `reduce` visits list elements in order. An empty list returns its initial
 accumulator; a null list returns null. A pattern comprehension such as
 `[(p)-[:KNOWS]->(friend) | friend.name]` returns matching values as a list.
+
+Cypher lists stored as properties require a single element type. A list of
+integers and floats is stored as floats. Lists used as intermediate query values
+or returned directly may mix element types.
 
 List access requires an integer index; map access requires a string key.
 A null index or key returns null. List slices use integer bounds, for example
@@ -83,12 +143,30 @@ WITH {name: 'Alice', age: 42} AS person
 RETURN person {.name, .age, active: true} AS person
 ```
 
-Read-only `EXISTS` and `COUNT` subqueries return a boolean and a row count:
+Read-only `EXISTS` and `COUNT` subqueries return a boolean and a row count.
 
 ```cypher
 RETURN EXISTS { MATCH (n) } AS anyNodes,
        COUNT { MATCH (n) } AS nodeCount
 ```
+
+`COLLECT` subqueries return one list per outer row and can read variables from
+the outer query. Each branch must return one explicit column. Use `ORDER BY`
+inside the subquery to order the members. Returned nulls remain in the list,
+and a subquery with no rows returns an empty list.
+
+```cypher
+MATCH (p:Person)
+RETURN p.name AS person,
+       COLLECT {
+           MATCH (p)-[:KNOWS]->(friend)
+           RETURN friend.name AS name ORDER BY name
+       } AS friends
+```
+
+`COLLECT` bodies support read pipelines built from `MATCH`, `OPTIONAL MATCH`,
+`UNWIND`, and `WITH`, with `UNION` or `UNION ALL` between branches. Use
+an explicit `MATCH` before a pattern.
 
 A correlated `CALL` body imports outer variables explicitly with `WITH`.
 Returning subqueries provide columns to an outer query; include the final outer
@@ -100,10 +178,222 @@ CALL { WITH x RETURN x * 2 AS doubled }
 RETURN x, doubled
 ```
 
-`COLLECT { ... }` subqueries are unsupported. Use `collect(expression)`
-aggregation or a pattern comprehension. APOC functions are not supplied by Velr.
+APOC functions are not supplied by Velr.
 Use numeric `id(entity)` when an entity identifier is needed; `elementId()` is
 not supported.
+
+## Constraints
+
+Constraints apply to nodes with a label or relationships of a type. Velr
+supports property constraints across all stored Velr property types, including
+spatial values, binary data, vectors, CAD geometry, and affine placements.
+Graph types can also require node labels and relationship endpoint labels.
+
+If you maintain your graph schema as a YAML or JSON ontology, you can review
+and apply its supported constraint rules with `velr-admin ontology` or the
+`velr-ontology` package for Rust and Python. See the
+[Velr Ontology guide](https://docs.rs/velr-ontology/latest/velr_ontology/guide/index.html).
+
+### Create, inspect, and drop property constraints
+
+| Rule | Effect |
+|---|---|
+| `IS NOT NULL` | Requires one property to have a value. |
+| `IS TYPED T`, `IS :: T`, or `:: T` | Requires a present property to have type `T`. An absent property is allowed. |
+| `IS UNIQUE` | Requires a distinct value or property tuple. An entity with any missing key component is excluded from the uniqueness check. |
+| `IS KEY` | Requires every key property to have a value and the complete tuple to be unique. |
+
+Use `(n:Label)` for a node or `()-[r:TYPE]->()` for a relationship. Each
+property in `REQUIRE` uses the variable from `FOR`. Uniqueness and keys accept
+one property or a parenthesized tuple of distinct properties. The optional
+`NODE`, `RELATIONSHIP`, or `REL` qualifier in `IS ... UNIQUE` or `IS ... KEY`
+must agree with the pattern.
+
+```cypher
+CREATE CONSTRAINT device_serial IF NOT EXISTS
+FOR (d:Device) REQUIRE d.serial IS KEY;
+
+CREATE CONSTRAINT device_shape
+FOR (d:Device) REQUIRE d.shape IS :: CAD_GEOMETRY;
+
+CREATE CONSTRAINT reading_source
+FOR ()-[r:READING]->() REQUIRE r.source IS NOT NULL;
+
+CREATE CONSTRAINT reading_position
+FOR ()-[r:READING]->() REQUIRE (r.source, r.sequence) IS RELATIONSHIP UNIQUE;
+
+MERGE (d:Device {serial: 'D-001'}) RETURN d.serial AS serial;
+```
+
+For an explicit `REQUIRE d.property IS TYPED ...` declaration, use a separate
+existence constraint to require the property. The short form `REQUIRE
+property :: TYPE NOT NULL` combines the type and existence rules for one
+property. For example, `CREATE CONSTRAINT device_name FOR (d:Device) REQUIRE
+name :: STRING NOT NULL` requires a string name.
+
+Give a constraint a stable name to manage it later. Velr generates a name when
+you omit it. You can bind the name as a string parameter in `CREATE CONSTRAINT`
+and `DROP CONSTRAINT`. `IF NOT EXISTS` skips an existing name or an equivalent
+rule. An incompatible rule with a new name on the same property schema still
+raises an error. For example, choose either `UNIQUE` or `KEY` for a given
+property tuple. Omit `OPTIONS` or supply `{}`. `UNIQUE` and `KEY` also accept
+`OPTIONS {indexConfig: {}}`. An `OPTIONS` parameter follows the same rules.
+
+```cypher
+SHOW CONSTRAINTS YIELD name, type, labelsOrTypes, properties, ownedIndex
+ORDER BY name;
+
+SHOW RELATIONSHIP PROPERTY EXISTENCE CONSTRAINTS YIELD name, properties;
+```
+
+`SHOW CONSTRAINTS` lists rule names, types, target labels or relationship
+types, properties, enforced labels, owned index names, and value types. Use
+`YIELD *` for all columns, including `classification`, `options`, and
+`createStatement`. `createStatement` is populated for independently creatable
+property rules. To narrow the list, use `UNIQUE`, `KEY`, `EXISTENCE`, or
+`PROPERTY TYPE` before `CONSTRAINTS`, optionally qualified by `NODE` or
+`RELATIONSHIP`. `PROPERTY EXISTENCE` selects property rules. `EXISTENCE`
+without `PROPERTY` includes graph-type label rules. `YIELD` supports
+column selection and aliases, `ORDER BY`, `SKIP`, `LIMIT`, and a following
+`WHERE` or `RETURN`.
+
+Use `DROP CONSTRAINT device_shape IF EXISTS` to remove a standalone rule by
+name. `UNIQUE` and `KEY` own an index that appears in `SHOW INDEXES`. Dropping
+the constraint removes that index. Choose a constraint name distinct from
+existing index names. An existing range index on the same label or relationship
+type and property list conflicts with a new uniqueness or key constraint.
+Remove graph element rules with graph-type commands. Existing graph data
+remains in place when you drop a rule.
+
+### Supported property types
+
+| Family | Constraint types |
+|---|---|
+| Scalars | `BOOLEAN`, `INTEGER`, `FLOAT`, `STRING`, `BYTES` |
+| Temporal | `DATE`, `LOCAL TIME`, `ZONED TIME`, `LOCAL DATETIME`, `ZONED DATETIME`, `DURATION` |
+| Spatial | `POINT`, `GEOMETRY`, `GEOGRAPHY` |
+| CAD | `CAD_GEOMETRY`, `AFFINE_TRANSFORM3` |
+| Lists | `LIST`, plus `LIST<T NOT NULL>` for `BOOLEAN`, `INTEGER`, `FLOAT`, or `STRING` elements |
+| Vectors | `VECTOR`, plus `VECTOR<COORDINATE_TYPE>(dimension)` |
+
+`INTEGER` and `FLOAT` are separate stored types. `BYTES` checks stored binary
+data. `POINT`, `GEOMETRY`, and `GEOGRAPHY` each check their own spatial type.
+`CAD_GEOMETRY` covers meshes, boundary representations, extrusions, curves,
+surfaces, and sectioned sweeps. Use `AFFINE_TRANSFORM3` for placements. See
+[CAD geometry and placement](#cad-geometry-and-placement) for constructors.
+Use `STRING` to constrain UUID text. Maps, graph entities, and paths are query
+values.
+
+Bare `LIST` accepts any list the property codec can store, including native
+lists with mixed, nested, or nullable members. A typed list such as
+`LIST<INTEGER NOT NULL>` requires every member to be a non-null integer. An
+empty list satisfies a typed-list rule. `ARRAY<INTEGER NOT NULL>` is an alias.
+Cypher list writes have their own
+[element rules](#lists-maps-and-subqueries). Store temporal, spatial, CAD,
+vector, and byte values in separate properties to preserve their native types.
+
+Bare `VECTOR` accepts every stored coordinate type and length. A qualified rule
+such as `VECTOR<FLOAT32>(3)` checks both the coordinate type and dimension.
+Coordinate types are `INTEGER8`, `INTEGER16`, `INTEGER32`, `INTEGER64`,
+`FLOAT32`, and `FLOAT64`. Qualified constraints accept dimensions from 1 to
+4096. Use bare `VECTOR` for a native vector outside that range.
+
+Use `INTEGER | STRING` or `ANY<INTEGER | STRING>` for a union. Each present
+value must satisfy at least one member. Union members must agree on
+nullability. The type rule checks the stored value without converting it.
+
+### Graph types
+
+Use graph types to declare node and relationship rules together. The
+identifying node label or relationship type appears before `=>`. Labels after
+the node arrow are required whenever the identifying label is present. A
+labeled relationship endpoint requires that label on that end. Use `()` for
+an unrestricted endpoint or `(:Label =>)` to reference a declared node type.
+
+Run this example on a fresh database. The `SET` command replaces the current
+graph type and its standalone constraints.
+
+```cypher
+ALTER CURRENT GRAPH TYPE SET {
+  (:Component => :Asset {code :: STRING IS KEY, geometry :: CAD_GEOMETRY}),
+  (:Component =>)-[:PLACED_AT => {placement :: AFFINE_TRANSFORM3 NOT NULL}]->(:Site)
+};
+
+SHOW CURRENT GRAPH TYPE YIELD specification;
+```
+
+Declare an inline property with `property :: TYPE` or `property TYPED TYPE`.
+Add `NOT NULL` to require it. Use `property :: ANY NOT NULL` to require a value
+of any stored property type. Add `IS UNIQUE` or `IS KEY` to an inline field for
+a single-property rule. A `REQUIRE` clause after a declared element can define
+single-property or composite uniqueness and keys, using its pattern variable.
+For example, `(c:Component => {code :: STRING}) REQUIRE (c.site, c.code) IS KEY`
+defines a composite key. You can include explicitly named `CONSTRAINT ... FOR
+... REQUIRE ...` declarations in `SET` and `ADD` blocks. Declare existence and
+type rules for identifying elements inline. Named `UNIQUE` and `KEY` rules can
+refer to declared elements and retain their own names.
+
+| Command | Effect |
+|---|---|
+| `ALTER CURRENT GRAPH TYPE SET { ... }` | Replaces the full set of rules, including standalone constraints. `SET {}` clears the set. |
+| `ALTER CURRENT GRAPH TYPE ADD { ... }` | Adds new element declarations or named constraints and preserves existing rules. Use `ALTER` to change an existing element declaration. |
+| `ALTER CURRENT GRAPH TYPE ALTER { ... }` | Replaces the property and label rules attached to each listed element. Include every attached rule you want to keep on that element. Use `ADD` or `CREATE CONSTRAINT` to add new keys or uniqueness rules. |
+| `ALTER CURRENT GRAPH TYPE DROP { ... }` | Removes the dependent rules of selected elements, or named independent constraints listed as `CONSTRAINT name`. Full element definitions in a `DROP` block must match their current rules. Independently named keys and uniqueness rules stay in force when you drop just the element. |
+| `SHOW CURRENT GRAPH TYPE` | Returns the current `specification`, including standalone constraints. Use it as the body of a later `SET` command. |
+
+```cypher
+ALTER CURRENT GRAPH TYPE ADD { (:Zone => {code :: STRING NOT NULL}) };
+ALTER CURRENT GRAPH TYPE ALTER { (:Zone => {code :: STRING NOT NULL, active :: BOOLEAN}) };
+ALTER CURRENT GRAPH TYPE DROP { (:Zone =>) };
+```
+
+A graph type can coexist with other labels and relationship types in the data.
+Keep identifying labels separate from implied labels. `IMPLIES` is an alias
+for `=>`. When using a reference such as `(:Component =>)`, the graph type
+must declare the element being referenced.
+
+### Validation and transactions
+
+Creating or changing a rule validates existing data. The schema operation
+commits only if all affected data satisfies the new rules. Once installed,
+constraints apply to query writes, including `CREATE`, `MERGE`, `SET`, and
+writes from `UNWIND` or a named binding. They also apply to native graph writes.
+After an offline import, create the constraints to validate the imported rows.
+
+Uniqueness checks run during writes. A later write in the same transaction can
+see a key claimed earlier in that transaction. Required properties, property
+types, and graph-type labels are checked by commit. For an autocommit write,
+this boundary is the end of the statement. A failed autocommit statement rolls
+back its writes, including earlier rows of the batch. A uniqueness failure in
+an explicit Cypher transaction rolls back that transaction. Repair pending
+existence, type, or label violations before committing. A commit with a
+remaining violation fails.
+
+Run schema changes and graph writes in separate transactions. Attempting to
+mix them in one explicit transaction rolls the transaction back. Constraint
+rules and their owned indexes survive closing and reopening the database.
+
+Index keys use the stored value and type. Numeric keys can identify the same
+value across integer and float representations. Committed `-0.0` and `+0.0`
+have separate scalar keys, and integer `0` shares the positive key. Opposite
+scalar zeros conflict when both claims are pending in the same transaction.
+Pending floating-point lists retain zero signs, so `[-0.0]` and `[0.0]` can
+claim separate keys. A pending integer list `[0]` and floating-point list
+`[-0.0]` collide in the same transaction. An index-backed `MERGE` prefers a
+compatible pending owner and uses the first assignment if several pending
+owners match. Uniqueness checks skip scalar `NaN`. Lists containing `NaN`
+can still claim a key. Spatial keys include the coordinate reference
+identifier, and vector keys retain the coordinate type.
+
+Recreate spatial `UNIQUE` and `KEY` constraints from earlier prerelease builds
+to include the coordinate reference identifier in their keys.
+
+For replicated databases, submit constraint schema changes as schema-only
+requests to the leader. Constraint replay requires compact schema version 12
+and compatible replicas. Every replica must support constraint schema changes
+before the leader can propose them. Graph-type `ALTER` and `DROP` require V2
+constraint replay support throughout the group. Replicas commit the constraint
+catalog and owned indexes together and maintain them as writes apply.
 
 ## Functions
 
@@ -143,9 +433,19 @@ Square brackets in a signature denote optional arguments.
 | `value IN list` | List membership. |
 | `value IS NULL`, `value IS NOT NULL` | Explicit null tests. |
 
-`range` accepts integer and finite floating-point arguments, truncating floats
-toward zero. The resulting step must be nonzero. Strings, booleans, and null
-arguments raise `ArgumentError`.
+In the Velr profile, `range` accepts integer and finite floating-point arguments,
+truncating floats toward zero. The openCypher profile requires integers. The
+resulting step must be nonzero. Strings, booleans, and null arguments raise
+`ArgumentError`.
+
+`size(range(...))` computes the length directly. A materialized range must fit
+the connection's value size limit. Smaller bounds or a larger step can reduce
+the generated list.
+
+`UNWIND` emits one row for a scalar value, one row per list element, and zero rows
+for null. Use `UNWIND BIND('name')` to read a named binding. In the Velr profile,
+a parenthesized SQL relation written directly as a string literal is also a
+legacy relation source. A string supplied as a query parameter is a scalar.
 
 ### Strings and conversions
 
@@ -153,13 +453,17 @@ arguments raise `ArgumentError`.
 |---|---|
 | `toInteger(value)` | Integer conversion. |
 | `toFloat(value)` | Floating-point conversion. |
+| `toFloatList(value)` | Convert a vector or list to a list of floats. Null input returns null. List elements that cannot be converted become null. Other input types raise a type error. |
 | `toBoolean(value)` | Boolean conversion. |
+| `toBooleanOrNull(value)` | Boolean conversion with null for unsupported inputs. |
 | `toString(value)` | String conversion. |
 | `toLower(text)`, `lower(text)` | Lowercase string. |
 | `toUpper(text)` | Uppercase string. |
 | `trim(text)` | String with surrounding whitespace removed. |
 | `substring(text, start[, length])` | Substring from a zero-based start. |
 | `replace(text, search, replacement)` | String with matching text replaced. |
+| `text.byteCount(text[, charset])` | Number of UTF-8 bytes as an integer. Omit the charset or pass `'UTF-8'` or `'UTF8'` (case-insensitive). Null and non-string arguments raise a type error. Other charsets raise an argument error. |
+| `string.regexReplace(text, pattern, replacement)` | Replace all non-overlapping regex matches, including empty matches. Null in any argument returns null. Other arguments must be strings. |
 | `left(text, length)`, `right(text, length)` | Prefix or suffix counted in Unicode code points. |
 | `split(text, delimiter)` | List of substrings. |
 
@@ -171,19 +475,84 @@ arguments raise `ArgumentError`.
 and null. Invalid or unrepresentable numeric/string conversions return null;
 lists and maps raise `TypeError`. `toFloat` accepts numbers, strings, and null;
 invalid or non-finite string conversions return null, while booleans, lists,
-and maps raise `TypeError`. `toBoolean` accepts booleans, null, and the exact
-lowercase strings `'true'` and `'false'`. Other strings return null; numeric,
-list, and map inputs raise `TypeError`.
+and maps raise `TypeError`. `toBoolean` accepts booleans, integers, strings,
+and null. Zero returns `false` and other integers return `true`. The strings
+`'true'` and `'false'` are recognized case-insensitively after trimming
+surrounding whitespace. Other strings return null. Unsupported input types
+raise `TypeError` with `toBoolean` and return null with `toBooleanOrNull`.
 
 `text =~ pattern` matches the entire string using
 [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax). Inline flags
 such as `(?i)` are supported; lookaround and backreferences are unsupported.
 A null or non-string operand returns null. Invalid patterns raise a query error.
 
+`string.regexReplace` uses the same pattern syntax as `=~` and searches anywhere
+in the text. Replacement templates accept `$0` for the whole match, `$1` and
+higher numbers for capture groups, and `${name}` for a named group. A backslash
+quotes the following replacement character. An unmatched optional group inserts
+an empty string. An invalid replacement reference raises an error when a match
+uses it. Velr handles empty matches at Unicode code-point boundaries.
+
+```cypher
+RETURN text.byteCount('é😀') AS bytes,
+       string.regexReplace('a1 b2', '([a-z])([0-9])', '$2$1') AS swapped
+```
+
+This returns `6` and `'1a 2b'`.
+
+
 ```cypher
 RETURN toFloat('1.5') AS number, toBoolean('true') AS enabled,
        toUpper('hello') AS upper, replace('hello', 'll', 'y') AS replaced,
        left('hello', 2) AS prefix, right('hello', 2) AS suffix
+```
+
+### Spatial functions
+
+| Function | Result |
+|---|---|
+| `point(coordinates)` | A Cartesian or WGS 84 point from a map or an entity's properties. |
+| `point.distance(from, to)` | Distance between points in the same coordinate reference system. |
+
+Use `x` and `y` for Cartesian coordinates or `longitude` and `latitude` for
+WGS 84. Add `z` or `height`, respectively, for a 3D point. To select a coordinate
+system explicitly, set `crs` to `cartesian`, `cartesian-3d`, `wgs-84`, or
+`wgs-84-3d`, or set `srid` to `7203`, `9157`, `4326`, or `4979`, respectively.
+Read point fields with expressions such as `p.x`, `p.srid`, and `p.crs`.
+Geographic points also expose `longitude` and `latitude`, and geographic 3D
+points expose `height`.
+
+Cartesian distance uses the coordinate units. WGS 84 distance is in meters.
+Distance returns null for null inputs or points in different coordinate systems.
+Store points as individual node or relationship properties. Lists of points are
+available as query expressions and results.
+
+```cypher
+WITH point({x: 0, y: 0}) AS origin, point({x: 3, y: 4}) AS endPoint
+RETURN point.distance(origin, endPoint) AS distance
+```
+
+### CAD geometry and placement
+
+| Function | Result |
+|---|---|
+| `cadGeometry(json)` | Native model-space CAD geometry from a version 1 JSON string. |
+| `affineTransform3(json)` | Native affine placement from a version 1 JSON string. |
+| `cadToJson(value)` | Version 1 JSON text from a native CAD geometry or placement. |
+
+Bind JSON strings as ordinary driver parameters. The constructors validate
+the envelope and its contents. All three functions propagate null.
+Returning a property through `cadToJson` gives the same text representation
+across drivers. For the required runtime and complete driver examples, see
+the `velr-types` driver guide.
+
+```cypher
+CREATE (:Part {
+  geometry: cadGeometry('{"version":1,"kind":"bounded_curve","value":{"kind":"polycurve","segments":[{"kind":"line","start":[0,0,0],"end":[2,0,0]}]}}'),
+  placement: affineTransform3('{"version":1,"kind":"affine_transform3","value":{"matrix":[[1,0,0,10],[0,1,0,0],[0,0,1,0]]}}')
+});
+MATCH (p:Part)
+RETURN cadToJson(p.geometry) AS geometry, cadToJson(p.placement) AS placement
 ```
 
 ### Numbers and aggregation
@@ -242,8 +611,10 @@ RETURN count(*) AS count, sum(value) AS total, avg(value) AS average,
 | `duration.inMonths(a, b)`, `duration.inDays(a, b)`, `duration.inSeconds(a, b)` | Difference expressed in the requested unit. |
 | `date.truncate(unit, value, fields)`, `time.truncate(unit, value, fields)`, `localtime.truncate(unit, value, fields)`, `datetime.truncate(unit, value, fields)`, `localdatetime.truncate(unit, value, fields)` | Truncated value with optional component overrides in the required third map argument. |
 
-Temporal component names are case-insensitive: `epochseconds` and `epochSeconds`
-refer to the same component. For truncation, supply `{}` when no overrides are
+Temporal component names are case-insensitive. `dayOfWeek` and `weekDay` both
+return the ISO weekday, from 1 for Monday to 7 for Sunday. Reading an unknown
+component from a temporal value raises an error naming the component.
+For truncation, supply `{}` when no overrides are
 needed. Named timezones can be passed through a map such as
 `datetime({timezone: 'Etc/UTC'})`.
 
@@ -317,11 +688,11 @@ null test. An enclosing `MATCH WHERE`, placed before or after `SEARCH`, filters
 the selected candidates afterward and can leave fewer than the requested count.
 Fulltext filtering also uses the enclosing `WHERE`.
 
-Cosine `SEARCH` scores are `(1 + cosine) / 2`, clamped to `0..1`; Euclidean/L2
-scores are `1 / (1 + squaredDistance)`. Higher is better. Dot-product scores
-are raw and unbounded. Fulltext scores are query-specific and unnormalized.
-The vector `CALL` procedure retains its own score scales, described below;
-do not reuse thresholds between the two interfaces without converting them.
+Cosine `SEARCH` and vector procedure scores are `(1 + cosine) / 2`, clamped to
+`0..1`. Euclidean/L2 `SEARCH` scores are `1 / (1 + squaredDistance)`, while
+the procedures return `-squaredDistance` for Euclidean/L2. Higher is better.
+Dot-product scores are unbounded. Fulltext scores are query-specific and
+unnormalized.
 
 A null query value produces no matches. `OPTIONAL MATCH ... SEARCH` preserves
 an unmatched input row with null entity and score values. Earlier input rows can
@@ -337,6 +708,10 @@ Query errors identify the invalid index, vector, filter, analyzer, or pagination
 value and provide repair guidance. Use `SHOW INDEXES` to check an index's name
 and family; choose `VECTOR INDEX` or `FULLTEXT INDEX` accordingly.
 
+For range indexes created by older releases that did not record the declared
+label or relationship type, `SHOW INDEXES` returns null for `labelsOrTypes`.
+To record the target, recreate the index using its original Cypher declaration.
+
 ### Fulltext search
 
 ```cypher
@@ -349,7 +724,7 @@ RETURN node, score
 ```
 
 Search text supports terms, quoted phrases, property scoping (`title:graph`),
-`AND`/`OR` and grouping, required/excluded terms (`+graph -draft`), phrase slop
+`AND`/`OR` and grouping, exclusions (`graph AND NOT draft` or `+graph -draft`), phrase slop
 (`"vector search"~2`), term prefixes (`vec*`), phrase prefixes
 (`"vector sea"*`), boosts (`title:graph^2.0`), and `*` to match all indexed nodes.
 Adjacent terms use `OR`. A field scope applies to the next term or phrase only.
@@ -390,12 +765,13 @@ Consult the driver reference for callback types and reentrancy restrictions.
 | `vector.hnsw.ef_search` | — | Integer in `1..3200`, default `64`. Increasing it can improve recall with slower queries. |
 
 Quote dotted option names with backticks inside `indexConfig` maps.
-Vector scores depend on the metric; higher scores are better within a result
-set. A cosine index returns raw cosine similarity.
-`vector.similarity.cosine(left, right)` computes exact similarity without an
-index and returns `(1 + cosine) / 2`, clamped to `0..1`. These scores use
-different scales; do not interchange thresholds between them. Cosine query
-vectors require a nonzero component.
+Vector scores depend on the metric. Higher scores are better within each
+result set. For cosine indexes, `SEARCH`, `db.index.vector.queryNodes`, and
+`db.index.vector.queryRelationships` return scores on the same `0..1` scale as
+`vector.similarity.cosine(left, right)`. The function computes exact similarity
+without an index. Cosine query vectors require a nonzero component. To migrate a
+threshold from a Velr version that returned raw cosine in the procedures,
+convert it with `(1 + threshold) / 2`.
 
 A neighbor count of zero returns no candidates. `WHERE` after `YIELD` filters
 the selected candidates and can return fewer rows than requested. Searches over

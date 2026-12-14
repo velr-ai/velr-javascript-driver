@@ -17,7 +17,9 @@ export {
   Velr,
   VelrTx
 } from "./driver.js";
-export { VelrError, VelrStateError, VelrTypeError } from "./errors.js";
+export type { VelrErrorDetails, VelrErrorOptions, VelrErrorPosition } from "./errors.js";
+export { VelrError, VelrQueryError, VelrStateError, VelrTypeError } from "./errors.js";
+export { VelrErrorCategory, VelrErrorDetail } from "./error-identifiers.js";
 export type {
   CellAsJsOptions,
   CellType,
@@ -29,9 +31,11 @@ export type {
   ExplainStatementMeta,
   ExplainStep,
   ExplainStepMeta,
+  Extension,
   Int64Mode,
   JsonValue,
   MigrationReport,
+  OpenOptions,
   QueryOptions,
   QueryParams,
   QueryScalar,

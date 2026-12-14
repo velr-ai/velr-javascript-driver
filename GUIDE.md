@@ -250,13 +250,94 @@ visitor for large results.
 Use a connection and its handles on their owning thread. Do not transfer live
 handles to another Node.js worker. `VelrWorker` exposes asynchronous access from
 its calling thread; this does not make one connection a set of independent
-sessions. Use separate connections for parallel work. Database/query failures
-report `VelrError`; inspect `message`, `code`, and `stopReason`. Direct argument
+sessions. Use separate connections for parallel work. Database/runtime failures
+report `VelrError`. Its `report` and existing `message` retain the complete rendered
+diagnostic. `explanation` returns the concise explanation from `details.message`,
+falling back to the original message when structured data is unavailable. Use
+`category`, `detail`, `phase`, `hint`, and `position` for structured handling.
+`details.ioKind`, `osCode`, `operation`,
+and `path` describe filesystem failures when available. Optional fields are null
+or absent when unknown or when using an older runtime. Positions use one-based
+lines and display columns. Numeric `code` and `stopReason` retain their meanings.
+`retryable` identifies a condition that may clear; determine whether to retry a
+statement, commit, or entire transaction before replaying writes. Worker errors
+preserve these details, native statuses, error subtypes, and causes.
+Direct argument
 and conversion failures use `VelrTypeError`. Direct closed/consumed handles and
 local worker-handle guards use `VelrStateError`. A worker child invalidated by
 its parent can still report `closed: false`, and its operations can reject with
-an ordinary `Error`. Keep parents open while using children and handle operation
+a `VelrStateError`. Keep parents open while using children and handle operation
 failures regardless of the local `closed` flag.
+
+### Group Cypher failures and compare identifiers
+
+`VelrQueryError` inherits `VelrError` and groups classified Cypher failures caused
+by query text, supplied values, or graph data. It covers syntax, semantic, type,
+parameter, procedure, entity, constraint, and arithmetic categories. Future
+categories identified as query failures join this family. Cancellation, deadlines,
+database contention, filesystem failures, and handle-state failures are outside
+this group. Older runtimes can omit metadata, leaving a query failure as a base
+`VelrError`; no classification is inferred from diagnostic wording.
+
+The frozen `VelrErrorCategory` and `VelrErrorDetail` objects export stable string
+identifiers for both JavaScript and TypeScript. Their shared-name TypeScript types
+offer known literal values while accepting future strings. Unknown identifiers
+must remain a valid case; inspect or log `report` when the application has no
+specific handler. TypeScript catch variables can stay `unknown` and narrow through
+`instanceof`:
+
+```ts
+import {
+  Velr, VelrQueryError, VelrErrorCategory, VelrErrorDetail,
+} from "@velr-ai/velr";
+
+using db = Velr.open();
+db.run("CREATE (:Document)-[:LINK]->(:Document)");
+try {
+  db.run("MATCH (n:Document) DELETE n");
+} catch (error: unknown) {
+  if (error instanceof VelrQueryError
+      && error.category === VelrErrorCategory.ConstraintVerificationFailed
+      && error.detail === VelrErrorDetail.DeleteConnectedNode) {
+    console.log(error.category, error.detail);
+  } else {
+    throw error;
+  }
+}
+```
+
+### Handle the same error family in workers
+
+Import error classes and identifier constants from the root package even when
+using `VelrWorker`. Promise rejections retain those prototypes and copied
+diagnostic fields. Catch failures around execution and complete result consumption;
+an arithmetic failure can arrive while an asynchronous table is read. Await each
+cleanup operation before closing its parent:
+
+```ts
+import { VelrQueryError, VelrErrorCategory, VelrErrorDetail } from "@velr-ai/velr";
+import { VelrWorker } from "@velr-ai/velr/worker";
+
+const db = await VelrWorker.open();
+try {
+  const table = await db.execOne("UNWIND [1, 0] AS divisor RETURN 1 / divisor");
+  try {
+    await table.toObjects();
+  } finally {
+    await table.close();
+  }
+} catch (error: unknown) {
+  if (error instanceof VelrQueryError
+      && error.category === VelrErrorCategory.ArithmeticError
+      && error.detail === VelrErrorDetail.DivisionByZero) {
+    console.log(error.category, error.detail);
+  } else {
+    throw error;
+  }
+} finally {
+  await db.close();
+}
+```
 
 ## Transactions and savepoints
 
@@ -352,6 +433,83 @@ try {
 }
 ```
 
+## Constraints
+
+`IS UNIQUE` compares complete property tuples. `IS KEY` also requires every
+component. Both rules support a single property or a tuple on nodes and
+relationships. Use `IS NOT NULL` to require a property and `IS TYPED` to
+restrict the type of a stored value. With `IS TYPED`, the property may be absent.
+
+Constraints support every stored Velr property type.
+
+| Family | Type names |
+| --- | --- |
+| Scalars | `BOOLEAN`, `STRING`, `INTEGER`, `FLOAT`, `BYTES` |
+| Temporal | `DATE`, `LOCAL TIME`, `ZONED TIME`, `LOCAL DATETIME`, `ZONED DATETIME`, `DURATION` |
+| Spatial | `POINT`, `GEOMETRY`, `GEOGRAPHY` |
+| CAD | `CAD_GEOMETRY`, `AFFINE_TRANSFORM3` |
+| Lists | `LIST`, or `LIST<type NOT NULL>` for `BOOLEAN`, `STRING`, `INTEGER`, or `FLOAT` members |
+| Vectors | `VECTOR`, or `VECTOR<type>(dimension)` with `INTEGER8`, `INTEGER16`, `INTEGER32`, `INTEGER64`, `FLOAT32`, or `FLOAT64` and a dimension from 1 to 4096 |
+
+Use `|` for a type union such as `INTEGER | STRING`. Bare `LIST` and `VECTOR`
+accept any stored value of that kind. For CAD values, bind JSON as text
+and pass it to `cadGeometry($shape)` or `affineTransform3($placement)`
+before storing the property.
+
+Use separate transactions for schema changes and graph writes. Creating a
+constraint checks existing data before installing the rule. Uniqueness is
+enforced during writes. Existence, type, and graph-label rules are checked
+before commit.
+
+This example adds a standalone key and extends the graph type. An `Assembly`
+must also have the `Tracked` label. A `USES` relationship requires an
+`Assembly` source, a `Component` target, and an affine transform property.
+
+```ts
+import { Velr } from "@velr-ai/velr";
+
+using db = Velr.open();
+db.run("CREATE CONSTRAINT component_id FOR (c:Component) REQUIRE c.id IS KEY");
+db.run(`ALTER CURRENT GRAPH TYPE ADD {
+  (:Assembly => :Tracked {serial :: STRING NOT NULL}),
+  (:Assembly)-[:USES => {placement :: AFFINE_TRANSFORM3 NOT NULL}]->(:Component)
+}`);
+console.log(db.query("SHOW CONSTRAINTS YIELD name WHERE name = 'component_id' RETURN name"));
+console.log(db.query("SHOW CURRENT GRAPH TYPE").length);
+db.run("DROP CONSTRAINT component_id IF EXISTS");
+console.log(db.query("SHOW CONSTRAINTS YIELD name WHERE name = 'component_id' RETURN name"));
+```
+
+`SHOW INDEXES` lists the indexes owned by uniqueness and key constraints.
+Dropping a standalone constraint leaves the graph data in place. For graph
+types, `SET` replaces the full rule set, including standalone constraints.
+`ADD` extends the graph type, `ALTER` revises declared elements, and `DROP`
+removes selected elements or named rules. See the
+[complete constraint reference](QUERY_LANGUAGE.md#constraints).
+
+Use `velr-admin ontology` to validate a YAML or JSON graph model, review the
+proposed constraints, and apply the reviewed plan to a Velr database file.
+[Ontology guide](https://docs.rs/velr-ontology/latest/velr_ontology/guide/index.html)
+
+## Quantified path patterns
+
+Bind the starting stop name as the `origin` query parameter. The example
+follows one to three consecutive `NEXT` relationships, checking the arrival
+node at every repetition.
+
+```cypher
+MATCH (origin:Stop {name: $origin})
+OPTIONAL MATCH (origin) ((departure)-[:NEXT]->(arrival WHERE arrival.open = true)){1,3} (destination)
+RETURN [stop IN arrival | stop.name] AS stops, destination.name AS destination
+ORDER BY size(stops)
+```
+
+The `arrival` group contains the arrival nodes in traversal order.
+`OPTIONAL MATCH` returns null for the group and destination when no path
+qualifies. Use a zero lower bound such as `{0,3}` when a match at the starting
+stop should return an empty group. See [quantified path patterns](QUERY_LANGUAGE.md#quantified-path-patterns)
+for bound and predicate syntax.
+
 ## SEARCH clause
 
 `SEARCH` requires a Velr 0.2.62+ runtime with the corresponding search features
@@ -406,9 +564,10 @@ try {
 }
 ```
 
-Cosine SEARCH scores use `(1 + cosine) / 2`; Euclidean SEARCH scores use
-`1 / (1 + squaredDistance)`, both in `0..1`. Dot scores are unbounded. Vector
-`CALL` procedures retain raw cosine or negative squared Euclidean scores.
+Cosine `SEARCH` and vector procedure scores use `(1 + cosine) / 2` in `0..1`.
+Convert an older raw cosine procedure threshold `t` to `(1 + t) / 2`. For
+Euclidean/L2, `SEARCH` returns `1 / (1 + squaredDistance)` and the procedures
+return `-squaredDistance`. Dot-product scores are unbounded.
 Fulltext scores use the same query-specific, unnormalized scale in both forms.
 
 ### Fulltext analyzers and pagination
@@ -550,7 +709,7 @@ try {
   const procedure = db.query(`CALL db.index.vector.queryNodes('chunkEmbedding', $limit, $vector)
     YIELD score RETURN score`, { params });
   const exact = db.query("RETURN vector.similarity.cosine($stored, $vector) AS score", { params });
-  console.log(search[0].score, procedure[0].score, exact[0].score); // 0.5 0 0.5
+  console.log(search[0].score, procedure[0].score, exact[0].score); // 0.5 0.5 0.5
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }
@@ -864,11 +1023,12 @@ its `inlineEdgeProperties()` method is also async.
 
 ## Schema migration
 
-Opening a database never migrates it. The 0.2.62 runtime creates schema version
-11 and supports migration from schema versions 3 through 9. Migrate supported
-older formats on a writable connection before graph queries or transactions.
-Reopen read-only connections afterward. Databases created before Velr 0.2.14
-must be recreated by importing source data.
+New databases use schema version 12. Databases at schema versions 3 through 9
+and version 11 require explicit migration on a writable connection before graph
+queries or transactions can run. Schema migration is one-way. Back up the file
+before migrating so you can still open the backup with the older runtime.
+Reopen read-only connections after migration. Databases created before Velr
+0.2.14 require reimporting source data.
 
 The following complete example uses a fresh database, so its report is
 `already_current`. In application maintenance code, use the existing database
@@ -883,9 +1043,9 @@ import { Velr } from "@velr-ai/velr";
 const directory = mkdtempSync(join(tmpdir(), "velr-migrate-"));
 try {
   using db = Velr.open(join(directory, "graph.db"));
-  console.log(db.schemaVersion(), db.currentSchemaVersion(), db.needsMigration()); // 11 11 false
+  console.log(db.schemaVersion(), db.currentSchemaVersion(), db.needsMigration()); // 12 12 false
   const report = db.migrate();
-  console.log(report.status, report.fromVersion, report.toVersion); // already_current 11 11
+  console.log(report.status, report.fromVersion, report.toVersion); // already_current 12 12
   console.log(db.query("MIGRATE DATABASE").map((row) => row.status)); // ['already_current']
 } finally {
   rmSync(directory, { recursive: true, force: true });

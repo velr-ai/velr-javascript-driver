@@ -1,0 +1,16 @@
+{
+  "name": "@velr-ai/velr-ontology",
+  "version": "0.0.0",
+  "description": "Validate ontology documents and apply reviewed schema plans to Velr",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": { "types": "./index.d.ts", "import": "./index.mjs" },
+    "./package.json": "./package.json"
+  },
+  "types": "./index.d.ts",
+  "files": ["index.mjs", "index.d.ts", "native.mjs", "README.md", "LICENSE"],
+  "engines": { "node": ">=22" },
+  "dependencies": { "koffi": ">=2.11.0 <4" },
+  "publishConfig": { "access": "public" }
+}

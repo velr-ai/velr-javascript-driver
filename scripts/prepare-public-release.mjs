@@ -55,6 +55,12 @@ const RUNTIME_PACKAGES = [
 
 const DRIVER_PACKAGE_NAME = "@velr-ai/velr";
 
+const ADDONS = [
+  { dir: "gds", input: "gds", artifact: "gds-native", library: "velr_gds" },
+  { dir: "import", input: "importer", artifact: "velr-import-native", library: "velr_import_native" },
+  { dir: "ontology", input: "ontology", artifact: "velr-ontology-native", library: "velr_ontology" }
+];
+
 function parseArgs(argv) {
   const args = new Map();
   for (let i = 0; i < argv.length; i += 1) {
@@ -91,6 +97,20 @@ function assertFile(path) {
   if (!existsSync(path)) throw new Error(`missing required file: ${path}`);
 }
 
+function includes(args, target, fallback = false) {
+  const value = args.get(`include-${target}`);
+  if (value === undefined) return fallback;
+  if (value === "true") return true;
+  if (value === "false") return false;
+  throw new Error(`--include-${target} must be true or false`);
+}
+
+function repository(publicRepo, directory) {
+  const entry = { type: "git", url: `https://github.com/${publicRepo}.git` };
+  if (directory) entry.directory = directory;
+  return entry;
+}
+
 function runtimeLockPackage(runtime, version) {
   const entry = {
     version,
@@ -112,10 +132,7 @@ function patchDriverPackage(root, version, publicRepo) {
   pkg.name = DRIVER_PACKAGE_NAME;
   pkg.version = version;
   pkg.license = "MIT";
-  pkg.repository = {
-    type: "git",
-    url: `https://github.com/${publicRepo}.git`
-  };
+  pkg.repository = repository(publicRepo);
   pkg.bugs = {
     url: `https://github.com/${publicRepo}/issues`
   };
@@ -141,17 +158,26 @@ function patchDriverPackage(root, version, publicRepo) {
   writeJson(lockPath, lock);
 }
 
-function runtimePackageJson(runtime, version, publicRepo) {
+function patchInstallReadme(root, version, packages) {
+  const path = join(root, "README.md");
+  const readme = readFileSync(path, "utf8");
+  const install = new RegExp(`^npm install ${packages.map((name) => `${name}(?:@\\S+)?`).join(" ")}$`, "gm");
+  if (readme.match(install)?.length !== 1) {
+    throw new Error(`${path}: expected one install command for ${packages.join(" ")}`);
+  }
+  const dependencies = packages.map((name) => `${name}@${version}`);
+  writeFileSync(path, readme.replace(install, `npm install ${dependencies.join(" ")}`));
+}
+
+function runtimePackageJson(runtime, version, publicRepo, directory, notices) {
   const pkg = {
     name: runtime.name,
     version,
     description: runtime.description,
-    license: "LicenseRef-Velr-Runtime-Binary-Redistribution-License",
-    repository: {
-      type: "git",
-      url: `https://github.com/${publicRepo}.git`,
-      directory: `runtime/${runtime.dir}`
-    },
+    license: notices.length
+      ? "LicenseRef-Velr-Runtime-Binary-Redistribution-License AND Apache-2.0"
+      : "LicenseRef-Velr-Runtime-Binary-Redistribution-License",
+    repository: repository(publicRepo, directory),
     bugs: {
       url: `https://github.com/${publicRepo}/issues`
     },
@@ -160,7 +186,7 @@ function runtimePackageJson(runtime, version, publicRepo) {
     engines: {
       node: ">=22"
     },
-    files: ["prebuilt", "README.md", "LICENSE.runtime"],
+    files: ["prebuilt", "README.md", "LICENSE.runtime", ...notices],
     publishConfig: {
       access: "public"
     }
@@ -169,34 +195,82 @@ function runtimePackageJson(runtime, version, publicRepo) {
   return pkg;
 }
 
-function runtimeReadme(runtime) {
+function runtimeReadme(runtime, parent) {
   return `# ${runtime.name}
 
 ${runtime.description}.
 
-This package contains the Velr native runtime in compiled binary form only. It is installed as an optional dependency of the \`velr\` JavaScript and TypeScript driver.
+This package contains the compiled native library. Installing \`${parent}\` installs this optional dependency on the matching platform.
 
-The JavaScript and TypeScript driver is MIT licensed. The native runtime binary is distributed under \`LICENSE.runtime\`.
+See \`LICENSE.runtime\` for the binary redistribution terms.
 `;
 }
 
-function prepareRuntimePackages(root, runtimeRoot, version, publicRepo) {
-  const runtimeOut = join(root, "runtime");
-  rmSync(runtimeOut, { recursive: true, force: true });
+function prepareRuntime(root, runtime, src, directory, parent, version, publicRepo, notices = []) {
+  assertFile(src);
+  const dir = join(root, directory);
+  const prebuilt = join(dir, "prebuilt");
+  mkdirSync(prebuilt, { recursive: true });
+  cpSync(src, join(prebuilt, runtime.file));
+  cpSync(join(root, "LICENSE.runtime"), join(dir, "LICENSE.runtime"));
+  for (const notice of notices) cpSync(notice, join(dir, basename(notice)));
+  writeFileSync(join(dir, "README.md"), runtimeReadme(runtime, parent));
+  const pkg = runtimePackageJson(runtime, version, publicRepo, directory, notices.map((notice) => basename(notice)));
+  writeJson(join(dir, "package.json"), pkg);
+  return { name: runtime.name, directory };
+}
 
-  for (const runtime of RUNTIME_PACKAGES) {
-    const src = join(runtimeRoot, runtime.rustDir, "prebuilt", runtime.file);
-    assertFile(src);
+function prepareDriver(root, runtimeRoot, version, publicRepo) {
+  patchInstallReadme(root, version, [DRIVER_PACKAGE_NAME]);
+  patchDriverPackage(root, version, publicRepo);
+  rmSync(join(root, "runtime"), { recursive: true, force: true });
+  const packages = RUNTIME_PACKAGES.map((runtime) => prepareRuntime(
+    root, runtime, join(runtimeRoot, runtime.rustDir, "prebuilt", runtime.file),
+    `runtime/${runtime.dir}`, DRIVER_PACKAGE_NAME, version, publicRepo
+  ));
+  return [...packages, { name: DRIVER_PACKAGE_NAME, directory: "." }];
+}
 
-    const dir = join(runtimeOut, runtime.dir);
-    const prebuilt = join(dir, "prebuilt");
-    mkdirSync(prebuilt, { recursive: true });
+function addonLibrary(runtime, library) {
+  if (runtime.os[0] === "darwin") return `lib${library}.dylib`;
+  if (runtime.os[0] === "linux") return `lib${library}.so`;
+  return `${library}.dll`;
+}
 
-    cpSync(src, join(prebuilt, runtime.file));
-    cpSync(join(root, "LICENSE.runtime"), join(dir, "LICENSE.runtime"));
-    writeFileSync(join(dir, "README.md"), runtimeReadme(runtime));
-    writeJson(join(dir, "package.json"), runtimePackageJson(runtime, version, publicRepo));
+function prepareAddon(root, addon, artifacts, version, publicRepo, notices) {
+  const name = `@velr-ai/velr-${addon.dir}`;
+  const directory = `addons/${addon.dir}`;
+  const dir = join(root, directory);
+  const manifest = join(dir, "package.json");
+  const pkg = readJson(manifest);
+  if (pkg.name !== name) throw new Error(`expected ${name} in ${manifest}`);
+  const runtimes = RUNTIME_PACKAGES.map((runtime) => ({
+    ...runtime,
+    name: `${name}-${runtime.dir}`,
+    file: addonLibrary(runtime, addon.library),
+    description: `${pkg.description} for ${runtime.os[0]} ${runtime.cpu[0]}`
+  }));
+  pkg.version = version;
+  pkg.repository = repository(publicRepo, directory);
+  pkg.bugs = { url: `https://github.com/${publicRepo}/issues` };
+  pkg.publishConfig = { access: "public" };
+  pkg.optionalDependencies = Object.fromEntries(runtimes.map((runtime) => [runtime.name, version]));
+  const install = [name];
+  if (pkg.peerDependencies?.[DRIVER_PACKAGE_NAME]) {
+    pkg.peerDependencies[DRIVER_PACKAGE_NAME] = version;
+    install.unshift(DRIVER_PACKAGE_NAME);
   }
+  patchInstallReadme(dir, version, install);
+  writeJson(manifest, pkg);
+  cpSync(join(root, "LICENSE"), join(dir, "LICENSE"));
+  cpSync(join(root, "addons", "native.mjs"), join(dir, "native.mjs"));
+
+  rmSync(join(dir, "runtime"), { recursive: true, force: true });
+  const packages = runtimes.map((runtime) => prepareRuntime(
+    root, runtime, join(artifacts, `${addon.artifact}-${runtime.rustDir}`, runtime.file),
+    `${directory}/runtime/${runtime.dir}`, name, version, publicRepo, notices
+  ));
+  return [...packages, { name, directory }];
 }
 
 const args = parseArgs(process.argv.slice(2));
@@ -204,17 +278,39 @@ const root = resolve(args.get("root") ?? fileURLToPath(new URL("..", import.meta
 const version = required(args, "version");
 const publicRepo = normalizeRepo(required(args, "public-repo"));
 const runtimeRoot = resolve(required(args, "runtime-root"));
+const sourceCommit = args.get("source-commit");
+const includeCore = includes(args, "core", true);
+const addons = ADDONS.filter((addon) => includes(args, addon.input));
 
 if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) {
   throw new Error(`version must be an npm semver without leading v, got: ${version}`);
 }
+if (!/^[\w.-]+\/[\w.-]+$/.test(publicRepo)) {
+  throw new Error(`invalid GitHub repository: ${publicRepo}`);
+}
+if (sourceCommit && !/^[a-f0-9]{40}$/.test(sourceCommit)) {
+  throw new Error("--source-commit must be a full Git commit SHA");
+}
+if (!includeCore && !addons.length) throw new Error("select at least one npm package");
+const artifacts = addons.length ? resolve(required(args, "artifacts-root")) : undefined;
+const ontologyNotices = addons.some((addon) => addon.dir === "ontology")
+  ? ["LICENSE-APACHE-2.0", "NOTICE.schemas"].map((file) =>
+    join(resolve(required(args, "ontology-notices-root")), file))
+  : [];
 
 assertFile(join(root, "package.json"));
 assertFile(join(root, "LICENSE.runtime"));
 
-patchDriverPackage(root, version, publicRepo);
-prepareRuntimePackages(root, runtimeRoot, version, publicRepo);
+// All selections use the driver and its binaries for local tests. The manifest
+// controls which packages are published.
+const driver = prepareDriver(root, runtimeRoot, version, publicRepo);
+const packages = includeCore ? driver : [];
+for (const addon of addons) {
+  packages.push(...prepareAddon(root, addon, artifacts, version, publicRepo,
+    addon.dir === "ontology" ? ontologyNotices : []));
+}
+if (sourceCommit) {
+  writeJson(join(root, ".velr-npm-release.json"), { version, sourceCommit, packages });
+}
 
-console.log(
-  `Prepared ${basename(root)} ${version} for ${publicRepo} with ${RUNTIME_PACKAGES.length} runtime packages.`
-);
+console.log(`Prepared ${packages.length} npm packages from ${basename(root)} at ${version} for ${publicRepo}.`);

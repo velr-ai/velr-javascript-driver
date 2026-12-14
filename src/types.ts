@@ -17,6 +17,20 @@ export type QueryValue =
 /** Named query parameters passed as `$name`; keys omit the leading `$`. */
 export type QueryParams = Record<string, QueryValue>;
 
+/** A trusted native extension to register on a new connection. */
+export interface Extension {
+  /** Absolute path to the extension's native library. */
+  readonly path: string;
+  /** Positive memory budget in bytes for the extension on this connection. */
+  readonly memoryLimitBytes: number;
+}
+
+/** Options applied when opening a connection. */
+export interface OpenOptions {
+  /** Native extensions to register on this connection, such as `new Gds()`. */
+  readonly extensions?: readonly Extension[];
+}
+
 /** Options applied when creating a new database. */
 export interface CreateOptions {
   /**

@@ -175,6 +175,15 @@ export function generatedApiSignatures(fences) {
       const parsed = ts.createSourceFile("signature.ts", fence.code, ts.ScriptTarget.Latest, true);
       signature = !parsed.parseDiagnostics.length && parsed.statements.length === 1
         && (ts.isInterfaceDeclaration(parsed.statements[0]) || ts.isTypeAliasDeclaration(parsed.statements[0]));
+    } else if (fence.headingLevel === 2 && /^export\s+declare\s+const\s/.test(fence.code)) {
+      const parsed = ts.createSourceFile("signature.ts", fence.code, ts.ScriptTarget.Latest, true);
+      const declaration = parsed.statements[0];
+      signature = !parsed.parseDiagnostics.length && parsed.statements.length === 1
+        && ts.isVariableStatement(declaration)
+        && declaration.modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DeclareKeyword)
+        && Boolean(declaration.declarationList.flags & ts.NodeFlags.Const)
+        && declaration.declarationList.declarations.every((value) =>
+          ts.isIdentifier(value.name) && Boolean(value.type) && !value.initializer);
     }
     if (signature) result[fence.id] = { language: "ts", kind: "generated-reference",
       reason: "Generator-produced declaration signature; API freshness and strict public declaration typechecking cover this reference, rather than executing it as a program." };

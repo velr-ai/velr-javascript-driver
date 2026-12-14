@@ -31,7 +31,7 @@ function withApiReferenceFixture(check) {
     mkdirSync(join(root, "src/worker"), { recursive: true });
     const generator = join(root, "scripts/api-reference.mjs");
     copyFileSync(fileURLToPath(new URL("./api-reference.mjs", import.meta.url)), generator);
-    const sources = ["src/driver.ts", "src/errors.ts", "src/types.ts", "src/worker/index.ts"];
+    const sources = ["src/driver.ts", "src/errors.ts", "src/error-identifiers.ts", "src/types.ts", "src/worker/index.ts"];
     for (const source of sources) writeFileSync(join(root, source), source === "src/driver.ts" ? fixtureSource : "");
     const run = (...args) => spawnSync(process.execPath, [generator, ...args], { cwd: root, encoding: "utf8" });
     check({ root, generator, sources, run, api: join(root, "API.md") });
@@ -59,6 +59,40 @@ test("API reference generation and checks work with LF, CRLF, and mixed checkout
     const regenerated = run();
     assert.equal(regenerated.status, 0, regenerated.stderr);
     assert.equal(readFileSync(api, "utf8"), canonical, "CRLF sources must generate canonical LF output");
+  });
+});
+
+test("API reference documents frozen identifier objects, their fields, and shared-name types", () => {
+  withApiReferenceFixture(({ root, run, api }) => {
+    const source = `/** Stable category identifiers available at runtime. */
+export const ErrorCategory = Object.freeze({
+  /** The query has invalid syntax. */
+  SyntaxError: "SyntaxError",
+  /** A graph constraint was violated. */
+  ConstraintVerificationFailed: "ConstraintVerificationFailed",
+} as const);
+/** Known categories and future string identifiers. */
+export type ErrorCategory = typeof ErrorCategory[keyof typeof ErrorCategory] | (string & {});
+`;
+    const path = join(root, "src/error-identifiers.ts");
+    writeFileSync(path, source);
+    const generated = run();
+    assert.equal(generated.status, 0, generated.stderr);
+    const reference = readFileSync(api, "utf8");
+    assert.match(reference, /## ErrorCategory\n/);
+    assert.match(reference, /## ErrorCategory \(type\)\n/);
+    assert.match(reference, /export declare const ErrorCategory: Readonly<\{/);
+    assert.match(reference, /### ErrorCategory\.SyntaxError\n\nThe query has invalid syntax\./);
+    assert.match(reference, /readonly ConstraintVerificationFailed: "ConstraintVerificationFailed";/);
+    const signatures = generatedApiSignatures(extractFences(reference, "API.md"));
+    for (const name of ["errorcategory", "errorcategorysyntaxerror", "errorcategoryconstraintverificationfailed", "errorcategory-type"]) {
+      assert.ok(Object.keys(signatures).some((id) => id.startsWith(`API.md#${name}:`)), name);
+    }
+
+    writeFileSync(path, source.replace("  /** A graph constraint was violated. */\n", ""));
+    const undocumented = run();
+    assert.notEqual(undocumented.status, 0);
+    assert.match(undocumented.stderr, /Missing public API comments: ErrorCategory\.ConstraintVerificationFailed/);
   });
 });
 
@@ -186,6 +220,18 @@ test("generated API signatures are recognized without hiding new comment example
   assert.throws(() => validateInventory([fences[2]], { version: 1, fences: { [fences[2].id]: signatures[fences[2].id] } }), /only verified generator/);
 });
 
+test("generated constant references never hide executable initializers", () => {
+  const fences = extractFences(
+    "## Identifiers\n```ts\nexport declare const Identifiers: Readonly<{ readonly Busy: \"DatabaseBusy\"; }>;\n```\n"
+    + "## NewProgram\n```ts\nexport const runtime = Object.freeze({ Busy: \"DatabaseBusy\" });\n```\n"
+    + "## InvalidDeclaration\n```ts\nexport declare const invalid = console.log('must not be skipped');\n```\n",
+    "API.md",
+  );
+  const signatures = generatedApiSignatures(fences);
+  assert.deepEqual(Object.keys(signatures), ["API.md#identifiers:1"]);
+  assert.throws(() => validateInventory(fences, { version: 1, fences: signatures }, new Set(Object.keys(signatures))), /unclassified/);
+});
+
 test("compilation uses the exact documented TypeScript profile without widening libraries or skipping declarations", () => {
   const documented = { compilerOptions: { target: "ES2022", module: "NodeNext", moduleResolution: "NodeNext",
     lib: ["ES2022", "ESNext.Disposable"], types: ["node"], strict: true, outDir: "dist" }, include: ["*.mts"] };
@@ -218,8 +264,9 @@ test("vector-score examples tolerate small floating differences and reject wrong
   assert.throws(() => verify(filtered, [[{ text: "Wrong result", score: 1 }]]), /expected console output/);
   assert.throws(() => verify(filtered, [[{ text: "Graph guide", score: 1 }, { text: "Extra result", score: 1 }]]), /expected console output/);
   const scales = "GUIDE.md#stored-vector-indexes-and-score-scales:1";
-  verify(scales, [0.50000006, -0.00000006, 0.5]);
-  assert.throws(() => verify(scales, [0.51, 0, 0.5]), /expected console output/);
+  verify(scales, [0.50000006, 0.49999994, 0.5]);
+  assert.throws(() => verify(scales, [0.51, 0.5, 0.5]), /expected console output/);
+  assert.throws(() => verify(scales, [0.5, 0, 0.5]), /expected console output/);
 });
 
 test("diagnostics and files require the requested evidence", () => {

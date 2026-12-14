@@ -11,7 +11,7 @@ import {
   Velr,
   VelrTx
 } from "../driver.js";
-import { VelrError } from "../errors.js";
+import { VelrError, VelrStateError } from "../errors.js";
 import { getBindings, type NativePointer, VelrCode } from "../ffi/koffi.js";
 import { borrowQueryControl, workerQueryControl } from "../query-control.js";
 import type { VectorEmbedder, VectorEmbedding } from "../types.js";
@@ -45,7 +45,7 @@ if (!parentPort) {
 }
 
 function requireDb(): Velr {
-  if (!db) throw new Error("Velr worker database is not open");
+  if (!db) throw new VelrStateError("Velr worker database is not open");
   return db;
 }
 
@@ -69,16 +69,16 @@ function handleRef(entry: HandleEntry) {
 
 function getHandle<T extends HandleValue>(id: string, kind?: HandleKind): T {
   const entry = handles.get(id);
-  if (!entry) throw new Error(`Velr worker handle '${id}' is closed or unknown`);
+  if (!entry) throw new VelrStateError(`Velr worker handle '${id}' is closed or unknown`);
   if (kind && entry.kind !== kind) {
-    throw new Error(`Velr worker handle '${id}' is ${entry.kind}, not ${kind}`);
+    throw new VelrStateError(`Velr worker handle '${id}' is ${entry.kind}, not ${kind}`);
   }
   return entry.value as T;
 }
 
 function getEntry(id: string): HandleEntry {
   const entry = handles.get(id);
-  if (!entry) throw new Error(`Velr worker handle '${id}' is closed or unknown`);
+  if (!entry) throw new VelrStateError(`Velr worker handle '${id}' is closed or unknown`);
   return entry;
 }
 
@@ -127,12 +127,18 @@ function rowsToWire(rows: readonly (readonly Cell[])[]) {
   return rows.map((row) => row.map(cellToWire));
 }
 
-function serializeError(err: unknown) {
+function serializeError(err: unknown, seen = new Set<unknown>()): {
+  name: string; message: string; code?: number; details?: VelrError["details"];
+  cause?: ReturnType<typeof serializeError>; stack?: string;
+} {
   if (err instanceof Error) {
+    const repeated = seen.has(err);
+    seen.add(err);
     return {
-      name: err.name,
-      message: err.message,
+      name: err.name, message: err.message,
       code: "code" in err && typeof err.code === "number" ? err.code : undefined,
+      details: err instanceof VelrError ? err.details : undefined,
+      cause: !repeated && seen.size < 16 && err.cause !== undefined ? serializeError(err.cause, seen) : undefined,
       stack: err.stack
     };
   }
@@ -206,7 +212,7 @@ function dispatch(op: string, payload: any): unknown {
   switch (op) {
     case "db.open":
       closeDb();
-      db = Velr.open(payload.path ?? null);
+      db = Velr.open(payload.path ?? null, { extensions: payload.extensions });
       return null;
     case "db.create":
       closeDb();
@@ -216,7 +222,7 @@ function dispatch(op: string, payload: any): unknown {
       return requireDb().inlineEdgeProperties();
     case "db.openReadonly":
       closeDb();
-      db = Velr.openReadonly(payload.path);
+      db = Velr.openReadonly(payload.path, { extensions: payload.extensions });
       return null;
     case "db.schemaVersion":
       return requireDb().schemaVersion();

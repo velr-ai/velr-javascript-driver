@@ -1,3 +1,5 @@
+import { isAbsolute } from "node:path";
+
 import {
   buildQueryOptions,
   CellKind,
@@ -25,7 +27,7 @@ import {
   type NativePointer,
   type QueryOptionsRaw
 } from "./ffi/koffi.js";
-import { VelrError, VelrStateError, VelrTypeError } from "./errors.js";
+import { VelrError, VelrStateError, VelrTypeError, nativeError } from "./errors.js";
 import { createQueryControl, workerQueryControl, type InternalQueryOptions } from "./query-control.js";
 import type {
   CellAsJsOptions,
@@ -39,6 +41,7 @@ import type {
   ExplainStep,
   ExplainStepMeta,
   MigrationReport,
+  OpenOptions,
   QueryOptions,
   VectorEmbedder
 } from "./types.js";
@@ -76,7 +79,7 @@ function closeChildren(children: Set<ChildHandle>): void {
 }
 
 function requireOpen(ptr: NativePointer, what: string): NativePointer {
-  if (isNullPointer(ptr)) throw new VelrStateError(`${what} is closed`);
+  if (isNullPointer(ptr)) throw new VelrStateError(`${what} is closed`, { detail: "ClosedHandle" });
   return ptr;
 }
 
@@ -247,17 +250,12 @@ export class Velr implements ParentHandle {
    * creates a persistent database. Fulltext and vector indexes require a
    * file-backed database. Opening does not migrate older supported databases;
    * use `needsMigration()` and `migrate()` before graph queries or transactions.
+   * Pass `options.extensions` to register trusted native extensions on this connection.
    * Close the connection after its queries and results are finished. Invalid arguments
    * throw `VelrTypeError`; open failures throw `VelrError`.
    */
-  static open(path: string | null = null): Velr {
-    if (path != null) ensureNoNul(path, "database path");
-    const { lib } = getBindings();
-    const outDb = outPtr();
-    const outErrValue = outPtr();
-    check(lib.velr_open(path, outDb, outErrValue), outErrValue);
-    if (isNullPointer(outDb[0])) throw new VelrError("velr_open returned null database");
-    return new Velr(outDb[0]);
+  static open(path: string | null = null, options: OpenOptions = {}): Velr {
+    return Velr.#open(path, options, false);
   }
 
   /**
@@ -291,20 +289,49 @@ export class Velr implements ParentHandle {
    * Open an existing supported database for reads, without creating,
    * initializing, migrating, or repairing it. Migrate a supported older database
    * on a writable connection, then reopen read-only connections before querying.
+   * Pass `options.extensions` to register trusted native extensions for reads.
    * Close when finished. Missing files and unsupported schemas throw `VelrError`.
    */
-  static openReadonly(path: string): Velr {
-    ensureNoNul(path, "database path");
+  static openReadonly(path: string, options: OpenOptions = {}): Velr {
+    return Velr.#open(path, options, true);
+  }
+
+  static #open(path: string | null, options: OpenOptions, readonly: boolean): Velr {
+    if (typeof path === "string") ensureNoNul(path, "database path");
+    else if (readonly || path !== null) throw new VelrTypeError("database path must be a string");
+
+    const { extensions = [] } = options;
+    if (!Array.isArray(extensions)) throw new VelrTypeError("extensions must be an array");
+    const configs = Array.from(extensions, (extension) => {
+      const { path: library, memoryLimitBytes } = extension ?? {};
+      if (typeof library !== "string" || !isAbsolute(library)) {
+        throw new VelrTypeError("native extension path must be absolute");
+      }
+      ensureNoNul(library, "native extension path");
+      if (!Number.isSafeInteger(memoryLimitBytes) || memoryLimitBytes <= 0) {
+        throw new VelrTypeError("native extension memory limit must be a positive safe integer");
+      }
+      return { path: library, memory_limit_bytes: memoryLimitBytes };
+    });
+
     const { lib } = getBindings();
-    if (!lib.velr_open_existing_readonly) {
-      throw new VelrError("loaded Velr runtime does not expose velr_open_existing_readonly");
-    }
     const outDb = outPtr();
     const outErrValue = outPtr();
-    check(lib.velr_open_existing_readonly(path, outDb, outErrValue), outErrValue);
-    if (isNullPointer(outDb[0])) {
-      throw new VelrError("velr_open_existing_readonly returned null database");
+    const openSymbol = readonly ? "velr_open_existing_readonly" : "velr_open";
+    if (configs.length) {
+      const symbol = readonly ? "velr_open_existing_readonly_with_extensions" : "velr_open_with_extensions";
+      const open = lib[symbol];
+      if (!open) throw new VelrError(`loaded Velr runtime does not expose ${symbol}`);
+      check(open(path, configs, configs.length, outDb, outErrValue), outErrValue);
+    } else if (readonly && path !== null) {
+      if (!lib.velr_open_existing_readonly) {
+        throw new VelrError(`loaded Velr runtime does not expose ${openSymbol}`);
+      }
+      check(lib.velr_open_existing_readonly(path, outDb, outErrValue), outErrValue);
+    } else {
+      check(lib.velr_open(path, outDb, outErrValue), outErrValue);
     }
+    if (isNullPointer(outDb[0])) throw new VelrError(`${openSymbol} returned null database`);
     return new Velr(outDb[0]);
   }
 
@@ -1576,7 +1603,7 @@ export class VelrTx implements ParentHandle, ChildHandle {
   rollbackTo(name: string): void {
     ensureNoNul(name, "savepoint name");
     const idx = this.#findNamedIndex(name);
-    if (idx < 0) throw new VelrError(`no such savepoint '${name}'`);
+    if (idx < 0) throw new VelrStateError(`no such savepoint '${name}'`, { detail: "UnknownSavepoint" });
     this.#rollbackNamedEntry(this.#namedSavepoints[idx]!, false);
   }
 
@@ -1584,7 +1611,7 @@ export class VelrTx implements ParentHandle, ChildHandle {
   releaseSavepoint(name: string): void {
     ensureNoNul(name, "savepoint name");
     const idx = this.#findNamedIndex(name);
-    if (idx < 0) throw new VelrError(`no such savepoint '${name}'`);
+    if (idx < 0) throw new VelrStateError(`no such savepoint '${name}'`, { detail: "UnknownSavepoint" });
     this.#releaseNamedEntry(this.#namedSavepoints[idx]!);
   }
 
@@ -1702,10 +1729,12 @@ export class VelrTx implements ParentHandle, ChildHandle {
         newer.ptr = null;
       }
       this.#namedSavepoints.splice(idx);
-      throw new VelrError(
+      throw nativeError(
         `rollbackTo('${entry.name}') succeeded, but failed to recreate the named savepoint to preserve retained-target semantics: ${
           err instanceof Error ? err.message : String(err)
-        }`
+        }`,
+        { cause: err, code: err instanceof VelrError ? err.code : undefined,
+          details: err instanceof VelrError ? err.details : undefined }
       );
     }
     this.#pruneNamedAfter(idx);
@@ -1715,13 +1744,13 @@ export class VelrTx implements ParentHandle, ChildHandle {
     this.ptr();
 
     if (!entry.active || isNullPointer(entry.ptr)) {
-      throw new VelrError(`no such savepoint '${entry.name}'`);
+      throw new VelrStateError(`no such savepoint '${entry.name}'`, { detail: "UnknownSavepoint" });
     }
 
     const idx = this.#findNamedEntryIndex(entry);
-    if (idx < 0) throw new VelrError(`no such savepoint '${entry.name}'`);
+    if (idx < 0) throw new VelrStateError(`no such savepoint '${entry.name}'`, { detail: "UnknownSavepoint" });
     if (idx !== this.#namedSavepoints.length - 1) {
-      throw new VelrError("named savepoint can only be released from the top of the stack");
+      throw new VelrStateError("named savepoint can only be released from the top of the stack", { detail: "SavepointOrder" });
     }
 
     const ptr = entry.ptr;
@@ -1737,11 +1766,11 @@ export class VelrTx implements ParentHandle, ChildHandle {
     this.ptr();
 
     if (!entry.active || isNullPointer(entry.ptr)) {
-      throw new VelrError(`no such savepoint '${entry.name}'`);
+      throw new VelrStateError(`no such savepoint '${entry.name}'`, { detail: "UnknownSavepoint" });
     }
 
     const idx = this.#findNamedEntryIndex(entry);
-    if (idx < 0) throw new VelrError(`no such savepoint '${entry.name}'`);
+    if (idx < 0) throw new VelrStateError(`no such savepoint '${entry.name}'`, { detail: "UnknownSavepoint" });
 
     if (releaseTarget) {
       const ptr = entry.ptr;
@@ -1888,7 +1917,7 @@ export class Savepoint implements ChildHandle {
   /** Release this savepoint and keep changes made after it. */
   release(): void {
     if (this.#named) {
-      if (this.#closed) throw new VelrStateError("Velr savepoint is closed");
+      if (this.#closed) throw new VelrStateError("Velr savepoint is closed", { detail: "ClosedSavepoint" });
       this.#named.release();
       this.#closed = true;
       this.parent.unregisterChild(this);
@@ -1905,7 +1934,7 @@ export class Savepoint implements ChildHandle {
   /** Roll back changes made after this savepoint and consume the handle. */
   rollback(): void {
     if (this.#named) {
-      if (this.#closed) throw new VelrStateError("Velr savepoint is closed");
+      if (this.#closed) throw new VelrStateError("Velr savepoint is closed", { detail: "ClosedSavepoint" });
       this.#named.rollback();
       this.#closed = true;
       this.parent.unregisterChild(this);

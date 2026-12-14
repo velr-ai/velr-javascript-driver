@@ -16,7 +16,7 @@ for complete method and option contracts.
   Use a driver and runtime from the same release.
 
 ```sh
-npm install @velr-ai/velr
+npm install @velr-ai/velr@0.2.70
 ```
 
 TypeScript declarations and API comments are included. TypeScript users need
@@ -291,33 +291,58 @@ try {
 
 ### Handle execution and fetch errors
 
-Direct database/query failures throw `VelrError`; inspect `message`, `code`, and
-`stopReason`. Driver-side argument/conversion failures use `VelrTypeError`;
+Direct database/runtime failures throw `VelrError`. Catch `VelrQueryError` for
+classified Cypher failures, including syntax, semantic, type, parameter, procedure,
+entity, constraint, and arithmetic failures. It inherits `VelrError`; query stops,
+database contention, filesystem failures, and handle-state errors remain separate
+families. Older runtimes without structured diagnostics can return a base
+`VelrError` without a query classification.
+
+`report` and the existing `message` retain the complete diagnostic. `explanation`
+returns the concise runtime explanation when available, otherwise the original
+message. Compare `category` and `detail` against the frozen `VelrErrorCategory`
+and `VelrErrorDetail` constants instead of matching diagnostic wording. These
+runtime constants work in JavaScript; their shared-name TypeScript types provide
+known identifiers while allowing future strings. `code` and `stopReason` keep
+their existing meanings.
+See the [result and error guide](GUIDE.md#results-lifetimes-and-threads) for optional diagnostic fields.
+Driver-side argument/conversion failures use `VelrTypeError`;
 closed or consumed direct handles use `VelrStateError`. Worker operations reject
-promises. A worker child invalidated by closing its parent can reject with an
-ordinary `Error`, and its `closed` flag may remain false. That flag records
+promises. A worker child invalidated by closing its parent can reject with a
+`VelrStateError`, and its `closed` flag may remain false. That flag records
 closure of the individual handle; keep parents open until their children are
 finished. Queries can fail when execution
 starts, a stream advances, or rows are read. Put the complete operation in your
 error-handling scope and close results on success, error, or early exit:
 
 ```js
-import { Velr } from "@velr-ai/velr";
-
-import { VelrError } from "@velr-ai/velr";
+import {
+  Velr, VelrError, VelrQueryError, VelrErrorCategory, VelrErrorDetail,
+} from "@velr-ai/velr";
 
 const errorDb = Velr.open();
 try {
   console.log(errorDb.query("RETURN missing"));
 } catch (error) {
-  if (error instanceof VelrError) console.error(error.message);
-  else throw error;
+  if (error instanceof VelrQueryError
+      && error.category === VelrErrorCategory.SyntaxError
+      && error.detail === VelrErrorDetail.UndefinedVariable) {
+    console.error(error.explanation);
+  } else if (error instanceof VelrError) {
+    console.error(error.report);
+  } else {
+    throw error;
+  }
 } finally {
   errorDb.close();
 }
 ```
 
 ### Run asynchronously and cancel work
+
+Worker rejections preserve the same public error prototypes, so an awaited query
+or result read can be handled with `instanceof VelrQueryError` and the constants
+above. Await result cleanup and connection closure in `finally` blocks.
 
 The direct API is synchronous and runs on the calling Node.js thread. Use each
 connection and its handles on one thread. `VelrWorker` keeps database work off
@@ -352,6 +377,76 @@ before a stop request. Keep cancellation controls available until fetching
 finishes. If interruption ends an explicit transaction, start a new one.
 
 ## Features and integrations
+
+### Optional add-ons
+
+Install the matching GDS add-on to project named graphs and run analytics on a
+Velr connection. Pass `extensions: [new Gds()]` in the options for `Velr.open()`
+or `VelrWorker.open()`. Each connection owns its projections and memory budget.
+[Velr GDS for JavaScript and TypeScript](https://www.npmjs.com/package/@velr-ai/velr-gds)
+
+Use `importCsv()` to build a Velr database from CSV files or an import manifest.
+[Velr Import for JavaScript and TypeScript](https://www.npmjs.com/package/@velr-ai/velr-import)
+
+Use `validate()` and `plan()` to review an ontology document, then pass the
+reviewed plan and an open Velr connection to `apply()`.
+[Velr Ontology for JavaScript and TypeScript](https://www.npmjs.com/package/@velr-ai/velr-ontology)
+
+### Constraints
+
+Use keys, uniqueness, existence, and type constraints on node properties and
+relationship properties. Constraints support every stored Velr property type,
+including bytes, spatial values, CAD geometry, affine transforms, lists, and
+vectors. Create a key in a schema statement before writing data with it.
+
+```js
+import { Velr } from "@velr-ai/velr";
+
+const db = Velr.open();
+try {
+  db.run("CREATE CONSTRAINT component_id IF NOT EXISTS FOR (c:Component) REQUIRE c.id IS KEY");
+  console.log(db.query("MERGE (c:Component {id:$id}) RETURN c.id AS id", {
+    params: { id: "C-1" },
+  }));
+} finally {
+  db.close();
+}
+```
+
+See the [constraints guide](GUIDE.md#constraints) for inspection and graph
+types, and the [query reference](QUERY_LANGUAGE.md#constraints) for all forms.
+
+Use `velr-admin ontology` to validate a YAML or JSON graph model, review the
+proposed constraints, and apply the reviewed plan to a Velr database file.
+[Ontology guide](https://docs.rs/velr-ontology/latest/velr_ontology/guide/index.html)
+
+### Quantified path patterns
+
+Use `{2}` after a parenthesized path pattern to match exactly two repetitions.
+The variables inside the repeated pattern are lists in traversal order when
+used in `RETURN`.
+
+```js
+import { Velr } from "@velr-ai/velr";
+
+const routeDb = Velr.open();
+try {
+  routeDb.run(`CREATE (:Stop {name: 'Central'})
+    -[:NEXT]->(:Stop {name: 'North'})-[:NEXT]->(:Stop {name: 'Airport'})`);
+  const routes = routeDb.query(`
+    MATCH (:Stop {name: 'Central'}) ((departure)-[:NEXT]->(arrival)){2}
+    RETURN [stop IN departure | stop.name] AS departures,
+           [stop IN arrival | stop.name] AS arrivals
+  `);
+  console.log(routes);
+  // [{ departures: ['Central', 'North'], arrivals: ['North', 'Airport'] }]
+} finally {
+  routeDb.close();
+}
+```
+
+See [quantified path patterns](QUERY_LANGUAGE.md#quantified-path-patterns) for
+repetition ranges and predicates.
 
 ### SEARCH clause
 
@@ -501,10 +596,11 @@ try {
 }
 ```
 
-Fulltext procedure scores use the same scale as `SEARCH`; without an explicit
-options limit they return at most 1,000 matches. Vector procedures retain raw
-cosine or negative squared Euclidean scores, so their scores differ from
-`SEARCH`. Registered embedders also accept text queries through vector procedures.
+Fulltext procedure scores use the same scale as `SEARCH`. Without an explicit
+options limit they return at most 1,000 matches. Vector procedures share the
+`SEARCH` cosine scale and return `-squaredDistance` for Euclidean/L2 indexes.
+Convert an older raw cosine procedure threshold `t` to `(1 + t) / 2`.
+Registered embedders also accept text queries through vector procedures.
 
 ### Arrow import and export
 
@@ -581,11 +677,12 @@ relationship types, and property names.
 
 ## Compatibility and maintenance
 
-Opening a database never migrates it automatically. New databases use schema
-version 11. Databases at schema versions 3 through 9 require explicit migration
-on a writable connection before graph queries or transactions can run. After
-migration, reopen any read-only connections. Databases created before Velr
-0.2.14 must be recreated by importing the source data.
+New databases use schema version 12. Databases at schema versions 3 through 9
+and version 11 require explicit migration on a writable connection before graph
+queries or transactions can run. Schema migration is one-way. Back up the
+database before running `migrate()` or `MIGRATE DATABASE`, then reopen any
+read-only connections. Databases created before Velr 0.2.14 require reimporting
+the source data.
 
 ```js
 import { Velr } from "@velr-ai/velr";

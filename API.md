@@ -10,10 +10,17 @@ use the [query language reference](QUERY_LANGUAGE.md) for Cypher.
 All result handles require their parents to remain open. Close cursors, tables,
 streams, traces, and transactions when finished; connection close invalidates its
 children. Close is idempotent. Database operations can fail both at query start
-and during result reads. Direct operations throw `VelrError` for runtime/query
-failures, `VelrStateError` for closed handles, or `VelrTypeError` for invalid
-arguments/conversions. Worker operations reject promises. A worker child
-invalidated through a parent can reject with an ordinary `Error`; its
+and during result reads. Direct operations throw `VelrError` for runtime failures;
+`VelrQueryError` groups classified Cypher failures, and `VelrStateError`
+identifies closed handles. Invalid arguments/conversions use `VelrTypeError`.
+`error.report` retains the original `message`; `error.explanation` returns
+the concise runtime explanation when available, otherwise that original message.
+Compare `category` and `detail` against the frozen `VelrErrorCategory` and
+`VelrErrorDetail` constants. Their corresponding TypeScript types also accept
+future string identifiers. Older runtimes may omit metadata and return a base
+`VelrError` without a query classification. Worker operations reject promises
+with the same public error families; await both operations and cleanup. A worker child
+invalidated through a parent can reject with `VelrStateError`; its
 `closed` flag records closure of that individual handle and can remain false
 after parent closure. Keep parents open until their children are finished.
 In-memory databases
@@ -125,11 +132,12 @@ Pass `null` or omit `path` for an in-memory database. A file path opens or
 creates a persistent database. Fulltext and vector indexes require a
 file-backed database. Opening does not migrate older supported databases;
 use `needsMigration()` and `migrate()` before graph queries or transactions.
+Pass `options.extensions` to register trusted native extensions on this connection.
 Close the connection after its queries and results are finished. Invalid arguments
 throw `VelrTypeError`; open failures throw `VelrError`.
 
 ```ts
-static open(path: string | null = null): Velr
+static open(path: string | null = null, options: OpenOptions = {}): Velr
 ```
 
 ### Velr.create
@@ -150,10 +158,11 @@ static create(path: string | null = null, options: CreateOptions = {}): Velr
 Open an existing supported database for reads, without creating,
 initializing, migrating, or repairing it. Migrate a supported older database
 on a writable connection, then reopen read-only connections before querying.
+Pass `options.extensions` to register trusted native extensions for reads.
 Close when finished. Missing files and unsupported schemas throw `VelrError`.
 
 ```ts
-static openReadonly(path: string): Velr
+static openReadonly(path: string, options: OpenOptions = {}): Velr
 ```
 
 ### Velr.closed
@@ -1039,41 +1048,284 @@ Dispose hook for JavaScript explicit resource management.
 [Symbol.dispose](): void
 ```
 
+## VelrErrorPosition
+
+A one-based source position, with columns measured in display cells.
+
+```ts
+export interface VelrErrorPosition {
+  /** One-based line in the original submitted query. */
+  readonly line: number;
+  /** One-based display column. */
+  readonly column: number;
+}
+```
+
+## VelrErrorDetails
+
+Machine-readable failure details; diagnostic prose may change between releases.
+
+```ts
+export interface VelrErrorDetails {
+  /** Diagnostic contract version. */
+  readonly version: 1;
+  /** Broad runtime kind, such as query, state, or io. */
+  readonly kind: string | null;
+  /** Portable OS failure kind, when available. */
+  readonly ioKind: string | null;
+  /** Native OS error number, when available. */
+  readonly osCode: number | null;
+  /** Operation associated with an OS failure, when available. */
+  readonly operation: string | null;
+  /** Database path associated with an OS failure, when available. */
+  readonly path: string | null;
+  /** Stable failure category, when known. */
+  readonly category: VelrErrorCategory | null;
+  /** Stable detail identifier, when known. */
+  readonly detail: VelrErrorDetail | null;
+  /** Language-defined failure phase, when applicable. */
+  readonly phase: "compile" | "runtime" | null;
+  /** Short explanation for presentation, not programmatic classification. */
+  readonly message: string;
+  /** Suggested remediation, when available. */
+  readonly hint: string | null;
+  /** Position in the query, when it can be identified. */
+  readonly position: VelrErrorPosition | null;
+  /** Whether the condition may clear; this does not promise safe replay of writes. */
+  readonly retryable: boolean;
+  /** SQLite extended result code, when this failure originated in SQLite. */
+  readonly sqliteErrorCode: number | null;
+  /** SQLite result-code name, when available. */
+  readonly sqliteErrorName: string | null;
+}
+```
+
+## VelrErrorOptions
+
+Options for preserving native status, structured details, and an underlying cause.
+
+```ts
+export interface VelrErrorOptions {
+  /** Numeric native status; omitted for failures originating in JavaScript. */
+  readonly code?: number;
+  /** Structured diagnostic data, independent of the rendered error message. */
+  readonly details?: VelrErrorDetails;
+  /** Original failure when this exception wraps another error. */
+  readonly cause?: unknown;
+}
+```
+
 ## VelrError
 
-Base error thrown for failures reported by the Velr runtime.
+Base error for query, database, and driver failures.
 
-For openCypher errors, `message` identifies the query error category and
-compile-time or runtime phase, followed by diagnostic context. A numeric
-operation status is exposed through `code` when available; it is separate
-from the query error category.
-
-Query execution and result iteration can both throw this error.
-Query categories include `SyntaxError`, `TypeError`, `ArgumentError`,
-`EntityNotFound`, `ConstraintVerificationFailed`, `SemanticError`,
-`ParameterMissing`, and `ArithmeticError`.
+`message` retains the complete rendered diagnostic. Use `category` and `detail`
+for application decisions, and `explanation` for a short explanation.
+`report` aliases the original `message`. Classified Cypher failures use the
+`VelrQueryError` subclass, including errors returned during result fetching.
+Details may be absent with older runtimes. Query execution and result iteration
+can both fail. `retryable` identifies a potentially transient condition; callers
+must decide whether to retry a statement, commit, or complete transaction.
 
 ### VelrError.code
 
-Optional numeric operation status, separate from the Cypher error category.
+Numeric native status, separate from the diagnostic category.
 
 ```ts
 readonly code?: number;
 ```
 
-### VelrError.constructor
+### VelrError.details
 
-Create an error with diagnostic `message`, optional numeric `code`, and underlying `cause`.
+Immutable structured diagnostic details, when supplied by the runtime.
 
 ```ts
-constructor(message: string, options: { code?: number; cause?: unknown } = {})
+readonly details?: VelrErrorDetails;
+```
+
+### VelrError.constructor
+
+Create an error retaining the rendered message, native status, and cause.
+
+```ts
+constructor(message: string, options: VelrErrorOptions = {})
+```
+
+### VelrError.category
+
+Stable category, or null when the runtime did not provide one.
+
+```ts
+get category(): VelrErrorCategory | null
+```
+
+### VelrError.detail
+
+Stable detail identifier, or null when unavailable.
+
+```ts
+get detail(): VelrErrorDetail | null
+```
+
+### VelrError.explanation
+
+Concise runtime explanation, or the complete message when details are unavailable.
+
+```ts
+get explanation(): string
+```
+
+### VelrError.report
+
+Complete rendered diagnostic; aliases the existing standard Error.message.
+
+```ts
+get report(): string
+```
+
+### VelrError.phase
+
+Language-defined compile/runtime phase, or null for non-query failures.
+
+```ts
+get phase(): "compile" | "runtime" | null
+```
+
+### VelrError.hint
+
+Suggested remediation, or null when unavailable.
+
+```ts
+get hint(): string | null
+```
+
+### VelrError.position
+
+One-based source position, or null when it cannot be identified.
+
+```ts
+get position(): VelrErrorPosition | null
+```
+
+### VelrError.retryable
+
+Whether the failure may clear; never an instruction to replay writes blindly.
+
+```ts
+get retryable(): boolean
 ```
 
 ### VelrError.stopReason
 
-Returns `"cancelled"` for an aborted query and `"deadline_exceeded"` for
-an expired query timeout. Returns `undefined` for other errors.
-Query calls and result reads can both report these outcomes.
+Cancellation/deadline outcome, independent of diagnostic text.
+
+```ts
+get stopReason(): "cancelled" | "deadline_exceeded" | undefined
+```
+
+## VelrQueryError
+
+Base error for classified Cypher compilation and execution failures.
+
+Includes syntax, semantic, type, parameter, procedure, entity, constraint,
+arithmetic, and otherwise classified query failures. Catch it around both
+execution and result consumption. Cancellation, deadlines, database conditions,
+I/O, and handle-state failures remain separate VelrError failures.
+
+Runtimes without structured diagnostics can leave query failures as VelrError.
+Category and detail identifiers are never inferred from diagnostic prose.
+
+### VelrQueryError.constructor
+
+Create a query error retaining its rendered report, optional details, status, and cause.
+
+```ts
+constructor(message: string, options: VelrErrorOptions = {})
+```
+
+### VelrQueryError.code
+
+Numeric native status, separate from the diagnostic category.
+
+```ts
+readonly code?: number;
+```
+
+### VelrQueryError.details
+
+Immutable structured diagnostic details, when supplied by the runtime.
+
+```ts
+readonly details?: VelrErrorDetails;
+```
+
+### VelrQueryError.category
+
+Stable category, or null when the runtime did not provide one.
+
+```ts
+get category(): VelrErrorCategory | null
+```
+
+### VelrQueryError.detail
+
+Stable detail identifier, or null when unavailable.
+
+```ts
+get detail(): VelrErrorDetail | null
+```
+
+### VelrQueryError.explanation
+
+Concise runtime explanation, or the complete message when details are unavailable.
+
+```ts
+get explanation(): string
+```
+
+### VelrQueryError.report
+
+Complete rendered diagnostic; aliases the existing standard Error.message.
+
+```ts
+get report(): string
+```
+
+### VelrQueryError.phase
+
+Language-defined compile/runtime phase, or null for non-query failures.
+
+```ts
+get phase(): "compile" | "runtime" | null
+```
+
+### VelrQueryError.hint
+
+Suggested remediation, or null when unavailable.
+
+```ts
+get hint(): string | null
+```
+
+### VelrQueryError.position
+
+One-based source position, or null when it cannot be identified.
+
+```ts
+get position(): VelrErrorPosition | null
+```
+
+### VelrQueryError.retryable
+
+Whether the failure may clear; never an instruction to replay writes blindly.
+
+```ts
+get retryable(): boolean
+```
+
+### VelrQueryError.stopReason
+
+Cancellation/deadline outcome, independent of diagnostic text.
 
 ```ts
 get stopReason(): "cancelled" | "deadline_exceeded" | undefined
@@ -1081,33 +1333,99 @@ get stopReason(): "cancelled" | "deadline_exceeded" | undefined
 
 ## VelrStateError
 
-Error used by driver guards for closed or consumed handles.
-
-Worker handles invalidated by parent closure or another handle operation may
-reject with an ordinary `Error` instead. A worker handle's local `closed`
-property does not establish whether its parent and worker-side resource remain valid.
+Error raised for closed, consumed, or otherwise unavailable driver handles.
 
 ### VelrStateError.constructor
 
-Create a Velr state error.
+Create a state error with optional native details, local detail identifier, and underlying cause.
 
 ```ts
-constructor(message: string)
+constructor(message: string, options: VelrErrorOptions & { detail?: string } = {})
 ```
 
 ### VelrStateError.code
 
-Optional numeric operation status, separate from the Cypher error category.
+Numeric native status, separate from the diagnostic category.
 
 ```ts
 readonly code?: number;
 ```
 
+### VelrStateError.details
+
+Immutable structured diagnostic details, when supplied by the runtime.
+
+```ts
+readonly details?: VelrErrorDetails;
+```
+
+### VelrStateError.category
+
+Stable category, or null when the runtime did not provide one.
+
+```ts
+get category(): VelrErrorCategory | null
+```
+
+### VelrStateError.detail
+
+Stable detail identifier, or null when unavailable.
+
+```ts
+get detail(): VelrErrorDetail | null
+```
+
+### VelrStateError.explanation
+
+Concise runtime explanation, or the complete message when details are unavailable.
+
+```ts
+get explanation(): string
+```
+
+### VelrStateError.report
+
+Complete rendered diagnostic; aliases the existing standard Error.message.
+
+```ts
+get report(): string
+```
+
+### VelrStateError.phase
+
+Language-defined compile/runtime phase, or null for non-query failures.
+
+```ts
+get phase(): "compile" | "runtime" | null
+```
+
+### VelrStateError.hint
+
+Suggested remediation, or null when unavailable.
+
+```ts
+get hint(): string | null
+```
+
+### VelrStateError.position
+
+One-based source position, or null when it cannot be identified.
+
+```ts
+get position(): VelrErrorPosition | null
+```
+
+### VelrStateError.retryable
+
+Whether the failure may clear; never an instruction to replay writes blindly.
+
+```ts
+get retryable(): boolean
+```
+
 ### VelrStateError.stopReason
 
-Returns `"cancelled"` for an aborted query and `"deadline_exceeded"` for
-an expired query timeout. Returns `undefined` for other errors.
-Query calls and result reads can both report these outcomes.
+Cancellation/deadline outcome, independent of diagnostic text.
 
 ```ts
 get stopReason(): "cancelled" | "deadline_exceeded" | undefined
@@ -1119,10 +1437,615 @@ Error thrown for invalid JavaScript arguments before calling the runtime.
 
 ### VelrTypeError.constructor
 
-Create a Velr argument/type error.
+Create a Velr argument/type error, optionally preserving its underlying cause.
 
 ```ts
-constructor(message: string)
+constructor(message: string, options: { cause?: unknown } = {})
+```
+
+## VelrErrorCategory
+
+Known stable error categories returned by Velr or its JavaScript driver.
+
+Use these values with structured diagnostic fields. They do not classify
+rendered messages, and newer runtimes can return additional identifiers.
+
+```ts
+export declare const VelrErrorCategory: Readonly<{
+  readonly SyntaxError: "SyntaxError";
+  readonly SemanticError: "SemanticError";
+  readonly TypeError: "TypeError";
+  readonly ArgumentError: "ArgumentError";
+  readonly ParameterMissing: "ParameterMissing";
+  readonly ProcedureNotFound: "ProcedureNotFound";
+  readonly ProcedureError: "ProcedureError";
+  readonly EntityNotFound: "EntityNotFound";
+  readonly ConstraintVerificationFailed: "ConstraintVerificationFailed";
+  readonly ArithmeticError: "ArithmeticError";
+  readonly DatabaseBusy: "DatabaseBusy";
+  readonly ReadOnlyError: "ReadOnlyError";
+  readonly DatabaseStateError: "DatabaseStateError";
+  readonly HandleState: "HandleState";
+  readonly IOError: "IOError";
+  readonly ResultError: "ResultError";
+  readonly InternalError: "InternalError";
+  readonly QueryCancelled: "QueryCancelled";
+  readonly DeadlineExceeded: "DeadlineExceeded";
+}>;
+```
+
+### VelrErrorCategory.SyntaxError
+
+The query contains invalid syntax or fails static query validation.
+
+```ts
+readonly SyntaxError: "SyntaxError";
+```
+
+### VelrErrorCategory.SemanticError
+
+The query violates a Cypher semantic rule.
+
+```ts
+readonly SemanticError: "SemanticError";
+```
+
+### VelrErrorCategory.TypeError
+
+A Cypher value has an incompatible type.
+
+```ts
+readonly TypeError: "TypeError";
+```
+
+### VelrErrorCategory.ArgumentError
+
+An argument is invalid for the requested operation.
+
+```ts
+readonly ArgumentError: "ArgumentError";
+```
+
+### VelrErrorCategory.ParameterMissing
+
+The query requires a parameter that the caller did not supply.
+
+```ts
+readonly ParameterMissing: "ParameterMissing";
+```
+
+### VelrErrorCategory.ProcedureNotFound
+
+The query names a procedure unavailable on this connection.
+
+```ts
+readonly ProcedureNotFound: "ProcedureNotFound";
+```
+
+### VelrErrorCategory.ProcedureError
+
+Procedure resolution failed under the active query compatibility profile.
+
+```ts
+readonly ProcedureError: "ProcedureError";
+```
+
+### VelrErrorCategory.EntityNotFound
+
+The query references a graph entity that no longer exists.
+
+```ts
+readonly EntityNotFound: "EntityNotFound";
+```
+
+### VelrErrorCategory.ConstraintVerificationFailed
+
+A write violates a graph constraint.
+
+```ts
+readonly ConstraintVerificationFailed: "ConstraintVerificationFailed";
+```
+
+### VelrErrorCategory.ArithmeticError
+
+An arithmetic operation is undefined or exceeds its supported range.
+
+```ts
+readonly ArithmeticError: "ArithmeticError";
+```
+
+### VelrErrorCategory.DatabaseBusy
+
+Database access conflicts with another connection or an active lock.
+
+```ts
+readonly DatabaseBusy: "DatabaseBusy";
+```
+
+### VelrErrorCategory.ReadOnlyError
+
+The operation requires an initialized or writable database connection.
+
+```ts
+readonly ReadOnlyError: "ReadOnlyError";
+```
+
+### VelrErrorCategory.DatabaseStateError
+
+The database format or lifecycle state does not satisfy the operation requirements.
+
+```ts
+readonly DatabaseStateError: "DatabaseStateError";
+```
+
+### VelrErrorCategory.HandleState
+
+A driver handle is closed, consumed, or otherwise unavailable for the operation.
+
+```ts
+readonly HandleState: "HandleState";
+```
+
+### VelrErrorCategory.IOError
+
+A filesystem or operating-system operation failed.
+
+```ts
+readonly IOError: "IOError";
+```
+
+### VelrErrorCategory.ResultError
+
+The operation produced an unsupported number or shape of result tables.
+
+```ts
+readonly ResultError: "ResultError";
+```
+
+### VelrErrorCategory.InternalError
+
+The runtime could not complete an operation because of an internal failure.
+
+```ts
+readonly InternalError: "InternalError";
+```
+
+### VelrErrorCategory.QueryCancelled
+
+Query execution or result consumption stopped after cancellation.
+
+```ts
+readonly QueryCancelled: "QueryCancelled";
+```
+
+### VelrErrorCategory.DeadlineExceeded
+
+Query execution or result consumption exceeded its deadline.
+
+```ts
+readonly DeadlineExceeded: "DeadlineExceeded";
+```
+
+## VelrErrorCategory (type)
+
+A known error category or an identifier supplied by a newer runtime.
+
+Known values retain editor completion without rejecting unknown strings.
+
+```ts
+export type VelrErrorCategory =
+  (typeof VelrErrorCategory)[keyof typeof VelrErrorCategory] | (string & {});
+```
+
+## VelrErrorDetail
+
+Known stable detail identifiers returned by Velr or its JavaScript driver.
+
+Details identify a specific reason and can occur under more than one
+category. Check the category alongside the detail when handling a failure.
+The original diagnostic retains identifiers introduced by newer runtimes.
+
+```ts
+export declare const VelrErrorDetail: Readonly<{
+  readonly UnexpectedSyntax: "UnexpectedSyntax";
+  readonly UndefinedVariable: "UndefinedVariable";
+  readonly UnknownFunction: "UnknownFunction";
+  readonly VariableAlreadyBound: "VariableAlreadyBound";
+  readonly VariableTypeConflict: "VariableTypeConflict";
+  readonly InvalidArgumentCount: "InvalidArgumentCount";
+  readonly InvalidNumberOfArguments: "InvalidNumberOfArguments";
+  readonly InvalidArgumentType: "InvalidArgumentType";
+  readonly InvalidArgumentValue: "InvalidArgumentValue";
+  readonly NumberOutOfRange: "NumberOutOfRange";
+  readonly InvalidAggregation: "InvalidAggregation";
+  readonly AmbiguousAggregationExpression: "AmbiguousAggregationExpression";
+  readonly NestedAggregation: "NestedAggregation";
+  readonly DifferentColumnsInUnion: "DifferentColumnsInUnion";
+  readonly ColumnNameConflict: "ColumnNameConflict";
+  readonly InvalidPropertyType: "InvalidPropertyType";
+  readonly InvalidParameterUse: "InvalidParameterUse";
+  readonly MissingParameter: "MissingParameter";
+  readonly UnknownProcedure: "UnknownProcedure";
+  readonly ProcedureNotFound: "ProcedureNotFound";
+  readonly DeletedEntityAccess: "DeletedEntityAccess";
+  readonly DeleteConnectedNode: "DeleteConnectedNode";
+  readonly MergeReadOwnWrites: "MergeReadOwnWrites";
+  readonly DivisionByZero: "DivisionByZero";
+  readonly IntegerOverflow: "IntegerOverflow";
+  readonly FloatingPointOverflow: "FloatingPointOverflow";
+  readonly DatabaseBusy: "DatabaseBusy";
+  readonly DatabaseLocked: "DatabaseLocked";
+  readonly ReadOnlyConnection: "ReadOnlyConnection";
+  readonly MigrationRequired: "MigrationRequired";
+  readonly DatabaseSchemaMismatch: "DatabaseSchemaMismatch";
+  readonly DatabaseUninitialized: "DatabaseUninitialized";
+  readonly DatabaseOpenFailed: "DatabaseOpenFailed";
+  readonly DatabaseAlreadyExists: "DatabaseAlreadyExists";
+  readonly NoResultTables: "NoResultTables";
+  readonly MultipleResultTables: "MultipleResultTables";
+  readonly QueryCancelled: "QueryCancelled";
+  readonly DeadlineExceeded: "DeadlineExceeded";
+  readonly ClosedHandle: "ClosedHandle";
+  readonly UnknownSavepoint: "UnknownSavepoint";
+  readonly SavepointOrder: "SavepointOrder";
+  readonly ClosedSavepoint: "ClosedSavepoint";
+  readonly NativePanic: "NativePanic";
+}>;
+```
+
+### VelrErrorDetail.UnexpectedSyntax
+
+The query contains syntax that cannot be parsed or accepted.
+
+```ts
+readonly UnexpectedSyntax: "UnexpectedSyntax";
+```
+
+### VelrErrorDetail.UndefinedVariable
+
+A query variable is not defined in the current scope.
+
+```ts
+readonly UndefinedVariable: "UndefinedVariable";
+```
+
+### VelrErrorDetail.UnknownFunction
+
+A query calls an unknown function.
+
+```ts
+readonly UnknownFunction: "UnknownFunction";
+```
+
+### VelrErrorDetail.VariableAlreadyBound
+
+A variable is bound again where a fresh binding is required.
+
+```ts
+readonly VariableAlreadyBound: "VariableAlreadyBound";
+```
+
+### VelrErrorDetail.VariableTypeConflict
+
+A variable is used with an incompatible graph-entity or value type.
+
+```ts
+readonly VariableTypeConflict: "VariableTypeConflict";
+```
+
+### VelrErrorDetail.InvalidArgumentCount
+
+A function call supplies an unsupported number of arguments.
+
+```ts
+readonly InvalidArgumentCount: "InvalidArgumentCount";
+```
+
+### VelrErrorDetail.InvalidNumberOfArguments
+
+A procedure call supplies an unsupported number of arguments.
+
+```ts
+readonly InvalidNumberOfArguments: "InvalidNumberOfArguments";
+```
+
+### VelrErrorDetail.InvalidArgumentType
+
+An argument has an incompatible type.
+
+```ts
+readonly InvalidArgumentType: "InvalidArgumentType";
+```
+
+### VelrErrorDetail.InvalidArgumentValue
+
+An argument has a value outside the operation's supported domain.
+
+```ts
+readonly InvalidArgumentValue: "InvalidArgumentValue";
+```
+
+### VelrErrorDetail.NumberOutOfRange
+
+A numeric argument is outside its permitted range.
+
+```ts
+readonly NumberOutOfRange: "NumberOutOfRange";
+```
+
+### VelrErrorDetail.InvalidAggregation
+
+An expression uses aggregation in an unsupported way.
+
+```ts
+readonly InvalidAggregation: "InvalidAggregation";
+```
+
+### VelrErrorDetail.AmbiguousAggregationExpression
+
+An expression mixes aggregation with a reference that is not a grouping key.
+
+```ts
+readonly AmbiguousAggregationExpression: "AmbiguousAggregationExpression";
+```
+
+### VelrErrorDetail.NestedAggregation
+
+An aggregate expression contains another aggregate where nesting is forbidden.
+
+```ts
+readonly NestedAggregation: "NestedAggregation";
+```
+
+### VelrErrorDetail.DifferentColumnsInUnion
+
+The branches of a union expose different result columns.
+
+```ts
+readonly DifferentColumnsInUnion: "DifferentColumnsInUnion";
+```
+
+### VelrErrorDetail.ColumnNameConflict
+
+A result contains conflicting column names.
+
+```ts
+readonly ColumnNameConflict: "ColumnNameConflict";
+```
+
+### VelrErrorDetail.InvalidPropertyType
+
+A property assignment contains a value that cannot be stored as a property.
+
+```ts
+readonly InvalidPropertyType: "InvalidPropertyType";
+```
+
+### VelrErrorDetail.InvalidParameterUse
+
+A query parameter is used in a position that does not accept it.
+
+```ts
+readonly InvalidParameterUse: "InvalidParameterUse";
+```
+
+### VelrErrorDetail.MissingParameter
+
+The caller did not supply a required query parameter.
+
+```ts
+readonly MissingParameter: "MissingParameter";
+```
+
+### VelrErrorDetail.UnknownProcedure
+
+A procedure name is unavailable on this connection.
+
+```ts
+readonly UnknownProcedure: "UnknownProcedure";
+```
+
+### VelrErrorDetail.ProcedureNotFound
+
+Procedure resolution reports an unavailable procedure under the active profile.
+
+```ts
+readonly ProcedureNotFound: "ProcedureNotFound";
+```
+
+### VelrErrorDetail.DeletedEntityAccess
+
+A query accesses an entity deleted in the current transaction.
+
+```ts
+readonly DeletedEntityAccess: "DeletedEntityAccess";
+```
+
+### VelrErrorDetail.DeleteConnectedNode
+
+A node cannot be deleted while it still has relationships.
+
+```ts
+readonly DeleteConnectedNode: "DeleteConnectedNode";
+```
+
+### VelrErrorDetail.MergeReadOwnWrites
+
+A merge pattern contains a null property value that cannot identify an entity.
+
+```ts
+readonly MergeReadOwnWrites: "MergeReadOwnWrites";
+```
+
+### VelrErrorDetail.DivisionByZero
+
+An arithmetic operation divides by zero.
+
+```ts
+readonly DivisionByZero: "DivisionByZero";
+```
+
+### VelrErrorDetail.IntegerOverflow
+
+Integer arithmetic or a literal exceeds the supported integer range.
+
+```ts
+readonly IntegerOverflow: "IntegerOverflow";
+```
+
+### VelrErrorDetail.FloatingPointOverflow
+
+A floating-point literal exceeds the finite floating-point range.
+
+```ts
+readonly FloatingPointOverflow: "FloatingPointOverflow";
+```
+
+### VelrErrorDetail.DatabaseBusy
+
+Database access conflicts with another connection.
+
+```ts
+readonly DatabaseBusy: "DatabaseBusy";
+```
+
+### VelrErrorDetail.DatabaseLocked
+
+Database access conflicts with an active operation or shared-cache lock.
+
+```ts
+readonly DatabaseLocked: "DatabaseLocked";
+```
+
+### VelrErrorDetail.ReadOnlyConnection
+
+A write requires a writable database connection.
+
+```ts
+readonly ReadOnlyConnection: "ReadOnlyConnection";
+```
+
+### VelrErrorDetail.MigrationRequired
+
+The database requires explicit migration before the requested operation.
+
+```ts
+readonly MigrationRequired: "MigrationRequired";
+```
+
+### VelrErrorDetail.DatabaseSchemaMismatch
+
+The database schema does not satisfy the runtime's format requirements.
+
+```ts
+readonly DatabaseSchemaMismatch: "DatabaseSchemaMismatch";
+```
+
+### VelrErrorDetail.DatabaseUninitialized
+
+A read-only open requires an initialized database.
+
+```ts
+readonly DatabaseUninitialized: "DatabaseUninitialized";
+```
+
+### VelrErrorDetail.DatabaseOpenFailed
+
+The database could not be opened or created at the requested location.
+
+```ts
+readonly DatabaseOpenFailed: "DatabaseOpenFailed";
+```
+
+### VelrErrorDetail.DatabaseAlreadyExists
+
+Database creation encountered an existing destination.
+
+```ts
+readonly DatabaseAlreadyExists: "DatabaseAlreadyExists";
+```
+
+### VelrErrorDetail.NoResultTables
+
+An operation requiring one result table produced no result tables.
+
+```ts
+readonly NoResultTables: "NoResultTables";
+```
+
+### VelrErrorDetail.MultipleResultTables
+
+An operation requiring one result table produced more than one result table.
+
+```ts
+readonly MultipleResultTables: "MultipleResultTables";
+```
+
+### VelrErrorDetail.QueryCancelled
+
+Query execution or result fetching stopped after cancellation.
+
+```ts
+readonly QueryCancelled: "QueryCancelled";
+```
+
+### VelrErrorDetail.DeadlineExceeded
+
+Query execution or result fetching exceeded its deadline.
+
+```ts
+readonly DeadlineExceeded: "DeadlineExceeded";
+```
+
+### VelrErrorDetail.ClosedHandle
+
+The requested driver handle has been closed or consumed.
+
+```ts
+readonly ClosedHandle: "ClosedHandle";
+```
+
+### VelrErrorDetail.UnknownSavepoint
+
+The transaction does not have a savepoint with the requested name.
+
+```ts
+readonly UnknownSavepoint: "UnknownSavepoint";
+```
+
+### VelrErrorDetail.SavepointOrder
+
+A named savepoint must be released from the top of the transaction stack.
+
+```ts
+readonly SavepointOrder: "SavepointOrder";
+```
+
+### VelrErrorDetail.ClosedSavepoint
+
+The requested savepoint handle has been closed.
+
+```ts
+readonly ClosedSavepoint: "ClosedSavepoint";
+```
+
+### VelrErrorDetail.NativePanic
+
+The native runtime could not complete an operation because of an internal panic.
+
+```ts
+readonly NativePanic: "NativePanic";
+```
+
+## VelrErrorDetail (type)
+
+A known error detail or an identifier supplied by a newer runtime.
+
+Known values retain editor completion without rejecting unknown strings.
+
+```ts
+export type VelrErrorDetail =
+  (typeof VelrErrorDetail)[keyof typeof VelrErrorDetail] | (string & {});
 ```
 
 ## QueryScalar
@@ -1155,6 +2078,30 @@ Named query parameters passed as `$name`; keys omit the leading `$`.
 
 ```ts
 export type QueryParams = Record<string, QueryValue>;
+```
+
+## Extension
+
+A trusted native extension to register on a new connection.
+
+```ts
+export interface Extension {
+  /** Absolute path to the extension's native library. */
+  readonly path: string;
+  /** Positive memory budget in bytes for the extension on this connection. */
+  readonly memoryLimitBytes: number;
+}
+```
+
+## OpenOptions
+
+Options applied when opening a connection.
+
+```ts
+export interface OpenOptions {
+  /** Native extensions to register on this connection, such as `new Gds()`. */
+  readonly extensions?: readonly Extension[];
+}
 ```
 
 ## CreateOptions
@@ -1572,12 +2519,13 @@ Open a database for reading and writing in a worker thread.
 
 Pass `null` or omit `path` for an in-memory database. File paths open or
 create a persistent database. Fulltext and vector indexes require a file.
+Pass `options.extensions` to register trusted native extensions on this worker connection.
 Opening never migrates automatically. Close the returned worker when all
 queries and results are finished; open failures reject with `VelrError`.
 Migrate supported older databases before graph queries or transactions.
 
 ```ts
-static async open(path: string | null = null, options: VelrWorkerOptions = {}): Promise<VelrWorker>
+static async open(path: string | null = null, options: VelrWorkerOptions & OpenOptions = {}): Promise<VelrWorker>
 ```
 
 ### VelrWorker.create
@@ -1601,11 +2549,12 @@ static async create(
 Open an existing supported database for reads without creating,
 initializing, migrating, or repairing it. Missing files or unsupported
 schemas reject with `VelrError`. Close the returned worker when finished.
+Pass `options.extensions` to register trusted native extensions for reads.
 Migrate supported older databases on a writable connection, then reopen
 read-only workers before querying.
 
 ```ts
-static async openReadonly(path: string, options: VelrWorkerOptions = {}): Promise<VelrWorker>
+static async openReadonly(path: string, options: VelrWorkerOptions & OpenOptions = {}): Promise<VelrWorker>
 ```
 
 ### VelrWorker.closed
@@ -1696,7 +2645,7 @@ that worker waits for the callback. Callback failures fail the requesting
 query or index operation. Names must be nonempty and contain no NUL;
 invalid names or callbacks reject with `VelrTypeError`. Runtime support,
 registration, and index failures reject with `VelrError`; closed or
-invalidated workers may reject with an ordinary `Error` or `VelrStateError`.
+invalidated workers may reject with a `VelrStateError`.
 
 Stored-vector indexes, such as `CREATE VECTOR INDEX ... ON (n.embedding)`,
 index the vector/list property directly and do not use a registered
@@ -1803,8 +2752,8 @@ Keep this connection and the returned trace open until reading finishes,
 then close the trace. Closing the parent invalidates it. Copied `snapshot()`
 and `toCompactString()` results remain usable after handle closure.
 Query/runtime failures reject with `VelrError`, invalid host arguments with
-`VelrTypeError`; closed or invalidated worker handles may reject with an
-ordinary `Error` or `VelrStateError`.
+`VelrTypeError`; closed or invalidated worker handles may reject with a
+`VelrStateError` or `VelrError`.
 
 ```ts
 async explain(cypher: string): Promise<VelrWorkerExplainTrace>
@@ -1819,7 +2768,7 @@ use `VelrWorkerTx.explainAnalyze()` and roll back its transaction. Keep this
 connection and the returned trace open while reading, then close the trace.
 Copied snapshots and compact strings survive handle closure. Query/runtime
 failures reject with `VelrError`, invalid host arguments with `VelrTypeError`;
-closed or invalidated worker handles may reject with an ordinary `Error`
+closed or invalidated worker handles may reject with a `VelrStateError`
 or `VelrStateError`.
 
 ```ts
@@ -1836,7 +2785,7 @@ connection. Use transaction methods until finalization and close its results
 first. Commit persists writes; rollback or close discards uncommitted work.
 Keep the parent connection open. Use savepoints for nested scopes.
 An already-active transaction or begin failure rejects with `VelrError`;
-closed worker requests may reject with an ordinary `Error` or `VelrStateError`.
+closed worker requests may reject with a `VelrStateError`.
 Do not interleave unrelated calls or another transaction on this connection.
 
 ```ts
@@ -1890,7 +2839,7 @@ finalization call, such as transaction commit or savepoint release. The flag
 is set before that call's worker request finishes, including when it rejects.
 Parent closure or consumption through another handle does not update this
 flag, so `false` does not establish worker-side validity. Requests against
-invalidated handles may reject with an ordinary `Error`; local closed-handle
+invalidated handles may reject with a `VelrStateError`; local closed-handle
 guards use `VelrStateError`.
 
 ```ts
@@ -1942,7 +2891,7 @@ finalization call, such as transaction commit or savepoint release. The flag
 is set before that call's worker request finishes, including when it rejects.
 Parent closure or consumption through another handle does not update this
 flag, so `false` does not establish worker-side validity. Requests against
-invalidated handles may reject with an ordinary `Error`; local closed-handle
+invalidated handles may reject with a `VelrStateError`; local closed-handle
 guards use `VelrStateError`.
 
 ```ts
@@ -2054,8 +3003,8 @@ kinds become strings. Lists, maps, nodes, relationships, and paths become
 JSON strings in UTF-8 columns, rather than nested Arrow arrays. Nulls remain null, and
 empty/all-null columns use UTF-8 strings. Inspect the exported schema.
 Runtime support, row-read, conversion, or export failures reject with
-`VelrError`. Closed or invalidated worker handles may reject with an
-ordinary `Error` or `VelrStateError`.
+`VelrError`. Closed or invalidated worker handles may reject with a
+`VelrStateError` or `VelrError`.
 
 ```ts
 async toArrowIpc(): Promise<Buffer>
@@ -2082,7 +3031,7 @@ finalization call, such as transaction commit or savepoint release. The flag
 is set before that call's worker request finishes, including when it rejects.
 Parent closure or consumption through another handle does not update this
 flag, so `false` does not establish worker-side validity. Requests against
-invalidated handles may reject with an ordinary `Error`; local closed-handle
+invalidated handles may reject with a `VelrStateError`; local closed-handle
 guards use `VelrStateError`.
 
 ```ts
@@ -2132,7 +3081,7 @@ finalization call, such as transaction commit or savepoint release. The flag
 is set before that call's worker request finishes, including when it rejects.
 Parent closure or consumption through another handle does not update this
 flag, so `false` does not establish worker-side validity. Requests against
-invalidated handles may reject with an ordinary `Error`; local closed-handle
+invalidated handles may reject with a `VelrStateError`; local closed-handle
 guards use `VelrStateError`.
 
 ```ts
@@ -2162,7 +3111,7 @@ Worker-backed explain or explain-analyze trace.
 Keep this trace and its parent connection or transaction open while reading
 it, and close the trace when finished. Parent closure invalidates the live
 trace even when its local `closed` property remains false. Invalidated-worker
-requests may reject with an ordinary `Error`; local guards use `VelrStateError`,
+requests may reject with a `VelrStateError`; local guards use `VelrStateError`,
 and runtime/read failures use `VelrError`.
 
 Indexed methods read individual entries; `snapshot()` copies the full trace
@@ -2258,7 +3207,7 @@ finalization call, such as transaction commit or savepoint release. The flag
 is set before that call's worker request finishes, including when it rejects.
 Parent closure or consumption through another handle does not update this
 flag, so `false` does not establish worker-side validity. Requests against
-invalidated handles may reject with an ordinary `Error`; local closed-handle
+invalidated handles may reject with a `VelrStateError`; local closed-handle
 guards use `VelrStateError`.
 
 ```ts
@@ -2360,7 +3309,7 @@ Accepts no parameter bindings or query options. Keep the trace, transaction,
 and connection open while reading; close the trace before finalization.
 Copied snapshots and compact strings remain usable afterward. Query/runtime
 failures reject with `VelrError`, invalid host arguments with `VelrTypeError`;
-closed or invalidated handles may reject with an ordinary `Error` or
+closed or invalidated handles may reject with a `VelrStateError` or
 `VelrStateError`.
 
 ```ts
@@ -2376,7 +3325,7 @@ Accepts no parameter bindings or query options. Keep the trace, transaction,
 and connection open while reading; close the trace before finalization.
 Copied snapshots and compact strings survive closure. Query/runtime failures
 reject with `VelrError`, invalid host arguments with `VelrTypeError`; closed
-or invalidated handles may reject with an ordinary `Error` or `VelrStateError`.
+or invalidated handles may reject with a `VelrStateError`.
 
 ```ts
 async explainAnalyze(cypher: string): Promise<VelrWorkerExplainTrace>
@@ -2478,7 +3427,7 @@ finalization call, such as transaction commit or savepoint release. The flag
 is set before that call's worker request finishes, including when it rejects.
 Parent closure or consumption through another handle does not update this
 flag, so `false` does not establish worker-side validity. Requests against
-invalidated handles may reject with an ordinary `Error`; local closed-handle
+invalidated handles may reject with a `VelrStateError`; local closed-handle
 guards use `VelrStateError`.
 
 ```ts
@@ -2522,7 +3471,7 @@ Release this savepoint, keeping its changes pending in the transaction.
 Marks this local handle closed before the worker request finishes, including
 if release rejects. Repeated calls on this marked handle do nothing. Keep
 the parent transaction open; releasing an invalidated savepoint can reject
-with an ordinary `Error` or `VelrError`.
+with an `VelrStateError` or `VelrError`.
 
 ```ts
 async release(): Promise<void>
@@ -2535,7 +3484,7 @@ Roll back changes made after this savepoint and release it.
 Marks this local handle closed before the worker request finishes, including
 if rollback rejects. Repeated calls on this marked handle do nothing. Keep
 the parent transaction open; an invalidated savepoint can reject with an
-ordinary `Error` or `VelrError`.
+`VelrStateError` or `VelrError`.
 
 ```ts
 async rollback(): Promise<void>
@@ -2548,7 +3497,7 @@ finalization call, such as transaction commit or savepoint release. The flag
 is set before that call's worker request finishes, including when it rejects.
 Parent closure or consumption through another handle does not update this
 flag, so `false` does not establish worker-side validity. Requests against
-invalidated handles may reject with an ordinary `Error`; local closed-handle
+invalidated handles may reject with a `VelrStateError`; local closed-handle
 guards use `VelrStateError`.
 
 ```ts

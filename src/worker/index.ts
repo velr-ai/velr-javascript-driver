@@ -8,8 +8,8 @@
  */
 import { Worker } from "node:worker_threads";
 
-import { Cell } from "../driver.js";
-import { VelrError, VelrStateError, VelrTypeError } from "../errors.js";
+import { Cell, VelrError, VelrQueryError, VelrStateError, VelrTypeError, type VelrErrorDetails } from "../index.js";
+import { detailsFromWire } from "../errors.js";
 import { createQueryControl } from "../query-control.js";
 import type {
   CellAsJsOptions,
@@ -21,6 +21,7 @@ import type {
   ExplainStatementMeta,
   ExplainStepMeta,
   MigrationReport,
+  OpenOptions,
   QueryOptions,
   VectorEmbedding,
   VectorEmbeddingInput
@@ -81,6 +82,8 @@ interface WorkerError {
   readonly message: string;
   readonly code?: number;
   readonly stack?: string;
+  readonly details?: VelrErrorDetails;
+  readonly cause?: WorkerError;
 }
 
 interface WorkerResponse {
@@ -130,13 +133,18 @@ function arrowIpcPayload(bytes: Buffer | Uint8Array): Uint8Array {
 function deserializeError(error: WorkerError): Error {
   let out: Error;
   if (error.name === "VelrStateError") {
-    out = new VelrStateError(error.message);
+    out = new VelrStateError(error.message, { code: error.code, details: detailsFromWire(error.details), cause: error.cause && deserializeError(error.cause) });
   } else if (error.name === "VelrTypeError") {
-    out = new VelrTypeError(error.message);
+    out = new VelrTypeError(error.message, { cause: error.cause && deserializeError(error.cause) });
+  } else if (error.name === "VelrQueryError") {
+    out = new VelrQueryError(error.message, { code: error.code, details: detailsFromWire(error.details), cause: error.cause && deserializeError(error.cause) });
   } else if (error.name === "VelrError") {
-    out = new VelrError(error.message, { code: error.code });
+    out = new VelrError(error.message, { code: error.code, details: detailsFromWire(error.details), cause: error.cause && deserializeError(error.cause) });
   } else {
-    out = new Error(error.message);
+    const cause = error.cause && deserializeError(error.cause);
+    out = error.name === "TypeError" ? new TypeError(error.message, { cause })
+      : error.name === "RangeError" ? new RangeError(error.message, { cause })
+      : new Error(error.message, { cause });
     out.name = error.name ?? "Error";
   }
   if (error.stack) out.stack = error.stack;
@@ -277,7 +285,7 @@ abstract class WorkerHandle {
    * is set before that call's worker request finishes, including when it rejects.
    * Parent closure or consumption through another handle does not update this
    * flag, so `false` does not establish worker-side validity. Requests against
-   * invalidated handles may reject with an ordinary `Error`; local closed-handle
+   * invalidated handles may reject with a `VelrStateError`; local closed-handle
    * guards use `VelrStateError`.
    */
   get closed(): boolean {
@@ -355,14 +363,13 @@ export class VelrWorker {
    *
    * Pass `null` or omit `path` for an in-memory database. File paths open or
    * create a persistent database. Fulltext and vector indexes require a file.
+   * Pass `options.extensions` to register trusted native extensions on this worker connection.
    * Opening never migrates automatically. Close the returned worker when all
    * queries and results are finished; open failures reject with `VelrError`.
    * Migrate supported older databases before graph queries or transactions.
    */
-  static async open(path: string | null = null, options: VelrWorkerOptions = {}): Promise<VelrWorker> {
-    const client = VelrWorker.#spawn(options);
-    await client.#rpc.call("db.open", { path });
-    return client;
+  static async open(path: string | null = null, options: VelrWorkerOptions & OpenOptions = {}): Promise<VelrWorker> {
+    return VelrWorker.#open("db.open", path, options);
   }
 
   /**
@@ -391,13 +398,35 @@ export class VelrWorker {
    * Open an existing supported database for reads without creating,
    * initializing, migrating, or repairing it. Missing files or unsupported
    * schemas reject with `VelrError`. Close the returned worker when finished.
+   * Pass `options.extensions` to register trusted native extensions for reads.
    * Migrate supported older databases on a writable connection, then reopen
    * read-only workers before querying.
    */
-  static async openReadonly(path: string, options: VelrWorkerOptions = {}): Promise<VelrWorker> {
+  static async openReadonly(path: string, options: VelrWorkerOptions & OpenOptions = {}): Promise<VelrWorker> {
+    return VelrWorker.#open("db.openReadonly", path, options);
+  }
+
+  static async #open(
+    operation: "db.open" | "db.openReadonly",
+    path: string | null,
+    options: VelrWorkerOptions & OpenOptions
+  ): Promise<VelrWorker> {
+    const { extensions } = options;
+    // Send only the descriptor values so extension instances and accessors work across threads.
+    const descriptors = Array.isArray(extensions)
+      ? Array.from(extensions, (extension) => extension && {
+        path: extension.path,
+        memoryLimitBytes: extension.memoryLimitBytes
+      })
+      : extensions;
     const client = VelrWorker.#spawn(options);
-    await client.#rpc.call("db.openReadonly", { path });
-    return client;
+    try {
+      await client.#rpc.call(operation, { path, extensions: descriptors });
+      return client;
+    } catch (error) {
+      await client.#rpc.terminate();
+      throw error;
+    }
   }
 
   static #spawn(options: VelrWorkerOptions): VelrWorker {
@@ -482,7 +511,7 @@ export class VelrWorker {
    * query or index operation. Names must be nonempty and contain no NUL;
    * invalid names or callbacks reject with `VelrTypeError`. Runtime support,
    * registration, and index failures reject with `VelrError`; closed or
-   * invalidated workers may reject with an ordinary `Error` or `VelrStateError`.
+   * invalidated workers may reject with a `VelrStateError`.
    *
    * Stored-vector indexes, such as `CREATE VECTOR INDEX ... ON (n.embedding)`,
    * index the vector/list property directly and do not use a registered
@@ -609,8 +638,8 @@ export class VelrWorker {
    * then close the trace. Closing the parent invalidates it. Copied `snapshot()`
    * and `toCompactString()` results remain usable after handle closure.
    * Query/runtime failures reject with `VelrError`, invalid host arguments with
-   * `VelrTypeError`; closed or invalidated worker handles may reject with an
-   * ordinary `Error` or `VelrStateError`.
+   * `VelrTypeError`; closed or invalidated worker handles may reject with a
+   * `VelrStateError` or `VelrError`.
    */
   async explain(cypher: string): Promise<VelrWorkerExplainTrace> {
     const ref = await this.#rpc.call<WorkerHandleRef>("db.explain", { cypher });
@@ -625,7 +654,7 @@ export class VelrWorker {
    * connection and the returned trace open while reading, then close the trace.
    * Copied snapshots and compact strings survive handle closure. Query/runtime
    * failures reject with `VelrError`, invalid host arguments with `VelrTypeError`;
-   * closed or invalidated worker handles may reject with an ordinary `Error`
+   * closed or invalidated worker handles may reject with a `VelrStateError`
    * or `VelrStateError`.
    */
   async explainAnalyze(cypher: string): Promise<VelrWorkerExplainTrace> {
@@ -642,7 +671,7 @@ export class VelrWorker {
    * first. Commit persists writes; rollback or close discards uncommitted work.
    * Keep the parent connection open. Use savepoints for nested scopes.
    * An already-active transaction or begin failure rejects with `VelrError`;
-   * closed worker requests may reject with an ordinary `Error` or `VelrStateError`.
+   * closed worker requests may reject with a `VelrStateError`.
    * Do not interleave unrelated calls or another transaction on this connection.
    */
   async beginTx(): Promise<VelrWorkerTx> {
@@ -860,8 +889,8 @@ export class VelrWorkerTable extends WorkerHandle {
    * JSON strings in UTF-8 columns, rather than nested Arrow arrays. Nulls remain null, and
    * empty/all-null columns use UTF-8 strings. Inspect the exported schema.
    * Runtime support, row-read, conversion, or export failures reject with
-   * `VelrError`. Closed or invalidated worker handles may reject with an
-   * ordinary `Error` or `VelrStateError`.
+   * `VelrError`. Closed or invalidated worker handles may reject with a
+   * `VelrStateError` or `VelrError`.
    */
   async toArrowIpc(): Promise<Buffer> {
     return workerBufferToBuffer(await this.call<Uint8Array>("table.toArrowIpc"));
@@ -910,7 +939,7 @@ export class VelrWorkerRows extends WorkerHandle implements AsyncIterable<Cell[]
  * Keep this trace and its parent connection or transaction open while reading
  * it, and close the trace when finished. Parent closure invalidates the live
  * trace even when its local `closed` property remains false. Invalidated-worker
- * requests may reject with an ordinary `Error`; local guards use `VelrStateError`,
+ * requests may reject with a `VelrStateError`; local guards use `VelrStateError`,
  * and runtime/read failures use `VelrError`.
  *
  * Indexed methods read individual entries; `snapshot()` copies the full trace
@@ -1047,7 +1076,7 @@ export class VelrWorkerTx extends WorkerHandle {
    * and connection open while reading; close the trace before finalization.
    * Copied snapshots and compact strings remain usable afterward. Query/runtime
    * failures reject with `VelrError`, invalid host arguments with `VelrTypeError`;
-   * closed or invalidated handles may reject with an ordinary `Error` or
+   * closed or invalidated handles may reject with a `VelrStateError` or
    * `VelrStateError`.
    */
   async explain(cypher: string): Promise<VelrWorkerExplainTrace> {
@@ -1063,7 +1092,7 @@ export class VelrWorkerTx extends WorkerHandle {
    * and connection open while reading; close the trace before finalization.
    * Copied snapshots and compact strings survive closure. Query/runtime failures
    * reject with `VelrError`, invalid host arguments with `VelrTypeError`; closed
-   * or invalidated handles may reject with an ordinary `Error` or `VelrStateError`.
+   * or invalidated handles may reject with a `VelrStateError`.
    */
   async explainAnalyze(cypher: string): Promise<VelrWorkerExplainTrace> {
     const ref = await this.call<WorkerHandleRef>("tx.explainAnalyze", { cypher });
@@ -1195,7 +1224,7 @@ export class VelrWorkerSavepoint extends WorkerHandle {
    * Marks this local handle closed before the worker request finishes, including
    * if release rejects. Repeated calls on this marked handle do nothing. Keep
    * the parent transaction open; releasing an invalidated savepoint can reject
-   * with an ordinary `Error` or `VelrError`.
+   * with an `VelrStateError` or `VelrError`.
    */
   async release(): Promise<void> {
     if (this.closed) return;
@@ -1209,7 +1238,7 @@ export class VelrWorkerSavepoint extends WorkerHandle {
    * Marks this local handle closed before the worker request finishes, including
    * if rollback rejects. Repeated calls on this marked handle do nothing. Keep
    * the parent transaction open; an invalidated savepoint can reject with an
-   * ordinary `Error` or `VelrError`.
+   * `VelrStateError` or `VelrError`.
    */
   async rollback(): Promise<void> {
     if (this.closed) return;

@@ -74,6 +74,14 @@
         {"$regex": "^(cancelled|deadline_exceeded)$"}, [{"total": 500000500000}]
       ]}]}]
     },
+    "README.md#constraints:1": {
+      "language": "js", "kind": "run",
+      "checks": [{"kind": "output", "match": [[{"id": "C-1"}]]}]
+    },
+    "README.md#quantified-path-patterns:1": {
+      "language": "js", "kind": "run",
+      "checks": [{"kind": "output", "match": [[{"departures": ["Central", "North"], "arrivals": ["North", "Airport"]}]]}]
+    },
     "README.md#fulltext-search:1": {
       "language": "js", "kind": "run",
       "checks": [{"kind": "output", "match": [[{"title": "Graph databases", "score": {"$number": {"min": 0}}}]]}]
@@ -134,6 +142,14 @@
       "language": "ts", "kind": "run",
       "checks": [{"kind": "output", "match": [[{"n": 1}]]}, {"kind": "output", "match": ["deadline_exceeded"]}]
     },
+    "GUIDE.md#group-cypher-failures-and-compare-identifiers:1": {
+      "language": "ts", "kind": "run",
+      "checks": [{"kind": "output", "match": ["ConstraintVerificationFailed", "DeleteConnectedNode"]}]
+    },
+    "GUIDE.md#handle-the-same-error-family-in-workers:1": {
+      "language": "ts", "kind": "run",
+      "checks": [{"kind": "output", "match": ["ArithmeticError", "DivisionByZero"]}]
+    },
     "GUIDE.md#cancel-worker-queries:1": {
       "language": "ts", "kind": "run",
       "checks": [{"kind": "output", "match": ["cancelled"]}]
@@ -161,9 +177,44 @@
       "language": "ts", "kind": "run",
       "checks": [{"kind": "output", "match": [[{"name": "queued"}]]}]
     },
+    "GUIDE.md#constraints:1": {
+      "language": "ts", "kind": "run",
+      "checks": [
+        {"kind": "output", "match": [[{"name": "component_id"}]]},
+        {"kind": "output", "match": [1]},
+        {"kind": "output", "match": [[]]}
+      ]
+    },
     "GUIDE.md#candidate-filters-and-score-filters:1": {
       "language": "ts", "kind": "run",
       "checks": [{"kind": "output", "match": [[{"text": "Graph guide", "score": {"$number": {"min": 0.999999, "max": 1}}}]]}]
+    },
+    "GUIDE.md#quantified-path-patterns:1": {
+      "language": "cypher",
+      "setup": [
+        "CREATE (:Stop {name:'Central', open:true})-[:NEXT]->(:Stop {name:'North', open:true})-[:NEXT]->(:Stop {name:'Airport', open:false})"
+      ],
+      "checks": [
+        {
+          "kind": "output",
+          "match": [
+            [
+              {
+                "stops": [
+                  "North"
+                ],
+                "destination": "North"
+              }
+            ]
+          ]
+        }
+      ],
+      "kind": "cypher",
+      "options": {
+        "params": {
+          "origin": "Central"
+        }
+      }
     },
     "GUIDE.md#fulltext-analyzers-and-pagination:1": {
       "language": "ts", "kind": "run",
@@ -184,7 +235,7 @@
       "language": "ts", "kind": "run",
       "checks": [{"kind": "output", "match": [
         {"$number": {"min": 0.499999, "max": 0.500001}},
-        {"$number": {"min": -0.000001, "max": 0.000001}},
+        {"$number": {"min": 0.499999, "max": 0.500001}},
         {"$number": {"min": 0.499999, "max": 0.500001}}
       ]}]
     },
@@ -232,8 +283,8 @@
     "GUIDE.md#schema-migration:1": {
       "language": "ts", "kind": "run",
       "checks": [
-        {"kind": "output", "match": [11, 11, false]},
-        {"kind": "output", "match": ["already_current", 11, 11]},
+        {"kind": "output", "match": [12, 12, false]},
+        {"kind": "output", "match": ["already_current", 12, 12]},
         {"kind": "output", "match": [["already_current"]]}
       ]
     },

@@ -2,6 +2,6 @@
 
 Velr native runtime for Windows x64 MSVC.
 
-This package contains the Velr native runtime in compiled binary form only. It is installed as an optional dependency of the `velr` JavaScript and TypeScript driver.
+This package contains the compiled native library. Installing `@velr-ai/velr` installs this optional dependency on the matching platform.
 
-The JavaScript and TypeScript driver is MIT licensed. The native runtime binary is distributed under `LICENSE.runtime`.
+See `LICENSE.runtime` for the binary redistribution terms.

@@ -1,0 +1,16 @@
+{
+  "name": "@velr-ai/velr-gds",
+  "version": "0.0.0",
+  "description": "Graph Data Science procedures and algorithms for Velr",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": { "types": "./index.d.ts", "import": "./index.mjs" },
+    "./package.json": "./package.json"
+  },
+  "types": "./index.d.ts",
+  "files": ["index.mjs", "index.d.ts", "native.mjs", "README.md", "LICENSE"],
+  "engines": { "node": ">=22" },
+  "peerDependencies": { "@velr-ai/velr": "0.0.0" },
+  "publishConfig": { "access": "public" }
+}

@@ -1,6 +1,6 @@
 import koffi from "koffi";
 
-import { VelrError, VelrTypeError } from "../errors.js";
+import { VelrError, VelrTypeError, decodeErrorDetails, nativeError } from "../errors.js";
 import { resolveRuntime, type RuntimeResolution } from "../runtime/resolve.js";
 import type {
   QueryParams,
@@ -12,6 +12,19 @@ import type {
 } from "../types.js";
 
 export type NativePointer = bigint | null;
+
+export interface ExtensionConfigRaw {
+  readonly path: string;
+  readonly memory_limit_bytes: number;
+}
+
+type OpenWithExtensions = (
+  path: string | null,
+  extensions: readonly ExtensionConfigRaw[],
+  count: number,
+  outDb: NativePointer[],
+  outErr: NativePointer[]
+) => number;
 
 export const enum VelrCode {
   OK = 0,
@@ -53,9 +66,12 @@ interface NativeLib {
   readonly velr_run_with_control?: ControlledRun;
   readonly velr_tx_exec_start_with_control?: ControlledExec;
   readonly velr_tx_run_with_control?: ControlledRun;
+  readonly velr_error_details_json?: (ptr: NativePointer) => NativePointer;
   readonly velr_string_free: (ptr: NativePointer) => void;
   readonly velr_free: (ptr: NativePointer, len: number | bigint) => void;
   readonly velr_open: (path: string | null, outDb: NativePointer[], outErr: NativePointer[]) => number;
+  readonly velr_open_with_extensions?: OpenWithExtensions;
+  readonly velr_open_existing_readonly_with_extensions?: OpenWithExtensions;
   readonly velr_create?: (
     path: string | null,
     properties: readonly string[] | null,
@@ -592,6 +608,11 @@ function createBindings(resolution: RuntimeResolution): NativeBindings {
     params: "velr_query_params *"
   });
 
+  koffi.struct("velr_extension_config", {
+    path: "const char *",
+    memory_limit_bytes: "size_t"
+  });
+
   const migrationReport = koffi.struct("velr_migration_report", {
     from_version: "int32_t",
     to_version: "int32_t",
@@ -662,9 +683,12 @@ function createBindings(resolution: RuntimeResolution): NativeBindings {
   };
 
   const lib: NativeLib = {
+    velr_error_details_json: optional("const void *velr_error_details_json(const void *error)"),
     velr_string_free: required("void velr_string_free(void *s)"),
     velr_free: required("void velr_free(void *p, size_t len)"),
     velr_open: required("velr_code velr_open(const char *path_or_null, _Out_ velr_db **out_db, _Out_ void **out_err)"),
+    velr_open_with_extensions: optional("velr_code velr_open_with_extensions(const char *path, const velr_extension_config *extensions, size_t count, _Out_ velr_db **out_db, _Out_ void **out_err)"),
+    velr_open_existing_readonly_with_extensions: optional("velr_code velr_open_existing_readonly_with_extensions(const char *path, const velr_extension_config *extensions, size_t count, _Out_ velr_db **out_db, _Out_ void **out_err)"),
     velr_create: optional("velr_code velr_create(const char *path_or_null, const char **inline_edge_properties, size_t inline_edge_properties_count, _Out_ velr_db **out_db, _Out_ void **out_err)"),
     velr_inline_edge_properties_json: optional("velr_code velr_inline_edge_properties_json(velr_db *db, _Out_ void **out_json, _Out_ void **out_err)"),
     velr_open_existing_readonly: optional("velr_code velr_open_existing_readonly(const char *path, _Out_ velr_db **out_db, _Out_ void **out_err)"),
@@ -798,7 +822,18 @@ export function check(rc: number, outErr: NativePointer[], context = "Velr runti
     freeUnexpectedErr(outErr);
     return;
   }
-  throw new VelrError(takeErr(outErr), { code: rc });
+  const ptr = outErr[0];
+  let details;
+  try {
+    const json = isNullPointer(ptr) ? null : getBindings().lib.velr_error_details_json?.(ptr);
+    if (!isNullPointer(json)) {
+      try { details = decodeErrorDetails(JSON.parse(cStringToString(json!, "Velr error details"))); }
+      finally { getBindings().lib.velr_string_free(json!); }
+    }
+  } catch {
+    // An unsupported diagnostic version must not replace the original failure.
+  }
+  throw nativeError(takeErr(outErr), { code: rc, details });
 }
 
 export function checkNoErr(rc: number, context: string): void {
