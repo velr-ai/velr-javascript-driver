@@ -1,6 +1,6 @@
 {
   "name": "@velr-ai/runtime-darwin-arm64",
-  "version": "0.2.70",
+  "version": "0.2.71",
   "description": "Velr native runtime for macOS arm64",
   "license": "LicenseRef-Velr-Runtime-Binary-Redistribution-License",
   "repository": {

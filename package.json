@@ -1,6 +1,6 @@
 {
   "name": "@velr-ai/velr",
-  "version": "0.2.70",
+  "version": "0.2.71",
   "description": "JavaScript and TypeScript bindings for Velr, an embedded openCypher graph database built on SQLite",
   "license": "MIT",
   "type": "module",
@@ -59,11 +59,11 @@
     }
   },
   "optionalDependencies": {
-    "@velr-ai/runtime-darwin-arm64": "0.2.70",
-    "@velr-ai/runtime-darwin-x64": "0.2.70",
-    "@velr-ai/runtime-linux-x64-gnu": "0.2.70",
-    "@velr-ai/runtime-linux-arm64-gnu": "0.2.70",
-    "@velr-ai/runtime-win32-x64-msvc": "0.2.70"
+    "@velr-ai/runtime-darwin-arm64": "0.2.71",
+    "@velr-ai/runtime-darwin-x64": "0.2.71",
+    "@velr-ai/runtime-linux-x64-gnu": "0.2.71",
+    "@velr-ai/runtime-linux-arm64-gnu": "0.2.71",
+    "@velr-ai/runtime-win32-x64-msvc": "0.2.71"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

@@ -60,9 +60,59 @@ files = ["people.csv"]
   assert.deepEqual(readFileSync(destination), before);
 });
 
+test("omitted trailing CSV fields behave like empty fields at zero bad tolerance", (t) => {
+  const root = tempDirectory(t);
+  const people = join(root, "people.csv");
+  const destination = join(root, "graph.db");
+  writeFileSync(people, "id:ID(people),age:long,:LABEL\n1,5,Person\n2,6\n3,7,\n");
+
+  const report = importCsv(destination, { files: [people], badTolerance: 0 });
+  assert.equal(report.nodes, 3);
+  assert.equal(report.skipped, 0);
+  const db = Velr.openReadonly(destination);
+  try {
+    assert.deepEqual(db.query("MATCH (n) RETURN n.id AS id, n.age AS age, labels(n) AS labels ORDER BY id"), [
+      { id: "1", age: 5, labels: ["Person"] },
+      { id: "2", age: 6, labels: [] },
+      { id: "3", age: 7, labels: [] }
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+test("a semicolon field delimiter can use a separate array and label delimiter", (t) => {
+  const root = tempDirectory(t);
+  const people = join(root, "people.csv");
+  const destination = join(root, "graph.db");
+  writeFileSync(people, "id:ID(people);skills:string[];:LABEL\n1;Cypher|Rust;Person|Contributor\n");
+
+  const report = importCsv(destination, { files: [people], delimiter: ";", arrayDelimiter: "|" });
+  assert.equal(report.nodes, 1);
+  const db = Velr.openReadonly(destination);
+  try {
+    const [row] = db.query("MATCH (n:Person:Contributor) RETURN n.skills AS skills");
+    assert.deepEqual(row.skills, ["Cypher", "Rust"]);
+  } finally {
+    db.close();
+  }
+  assert.throws(() => importCsv(join(root, "conflict.db"), {
+    files: [people], delimiter: ";", arrayDelimiter: ";"
+  }), (error) => error instanceof VelrImportError && /must differ from quote and array delimiter/.test(error.message));
+
+  const manifest = join(root, "import.toml");
+  writeFileSync(manifest, `version = 1
+delimiter = ";"
+[[nodes]]
+files = ["people.csv"]
+`);
+  assert.equal(importCsv(join(root, "manifest.db"), { manifest, arrayDelimiter: "|" }).nodes, 1);
+});
+
 test("reject conflicting sources and invalid scalar inputs", () => {
   assert.throws(() => importCsv("graph.db", { files: ["nodes.csv"], manifest: "import.toml" }), /exactly one/);
   assert.throws(() => importCsv("graph.db", { files: [] }), /at least one path/);
   assert.throws(() => importCsv("graph.db", { files: ["bad\0.csv"] }), /NUL/);
   assert.throws(() => importCsv("graph.db", { manifest: "import.toml", badTolerance: 0.1 }), /safe integer/);
+  assert.throws(() => importCsv("graph.db", { files: ["nodes.csv"], arrayDelimiter: "||" }), /arrayDelimiter.*single Unicode/);
 });

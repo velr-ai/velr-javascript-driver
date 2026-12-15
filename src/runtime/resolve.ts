@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 
 export interface RuntimeResolution {
   readonly libraryPath: string;
-  readonly source: "env" | "package" | "vendor" | "monorepo";
+  readonly source: "env" | "package" | "vendor";
 }
 
 function platformLibraryNames(): readonly string[] {
@@ -70,63 +70,14 @@ function resolvePackageRuntime(): RuntimeResolution | null {
 
 function resolveLocalVendorRuntime(): RuntimeResolution | null {
   const here = dirname(fileURLToPath(import.meta.url));
-  const roots = [
-    resolve(here, "..", "..", "vendor"),
-    resolve(here, "..", "..", "_vendor"),
-    resolve(here, "..", "..", "..", "vendor"),
-    resolve(here, "..", "..", "..", "_vendor")
-  ];
-
-  for (const root of roots) {
-    const libraryPath = firstExisting(platformLibraryNames().map((name) => join(root, name)));
-    if (libraryPath) return { libraryPath, source: "vendor" };
-  }
-
-  return null;
-}
-
-function resolveMonorepoRuntime(): RuntimeResolution | null {
-  const root = findRepoRoot(process.cwd());
+  const root = [here, resolve(here, ".."), resolve(here, "..", "..")]
+    .find((candidate) => existsSync(join(candidate, "package.json")));
   if (!root) return null;
 
-  const platformRoot =
-    process.platform === "darwin"
-      ? process.arch === "arm64" ? "macos-aarch64" : "macos-x86_64"
-      : process.platform === "win32"
-        ? "windows-x86_64"
-        : process.arch === "arm64"
-          ? "linux-aarch64"
-          : "linux-x86_64";
-
-  const runtimeRoots = [
-    join(root, "rust", "velr-rust-driver", "runtime", platformRoot, "prebuilt"),
-    join(root, "rust", "target", "release"),
-    join(root, "rust", "target", "debug"),
-    join(root, "target", "release"),
-    join(root, "target", "debug")
-  ];
   const libraryPath = firstExisting(
-    runtimeRoots.flatMap((runtimeRoot) =>
-      platformLibraryNames().map((name) => join(runtimeRoot, name))
-    )
+    ["vendor", "_vendor"].flatMap((folder) => platformLibraryNames().map((name) => join(root, folder, name)))
   );
-  return libraryPath ? { libraryPath, source: "monorepo" } : null;
-}
-
-function findRepoRoot(start: string): string | null {
-  let current = resolve(start);
-  for (;;) {
-    if (
-      existsSync(join(current, "Cargo.toml")) &&
-      existsSync(join(current, "rust", "velr-ffi", "Cargo.toml"))
-    ) {
-      return current;
-    }
-
-    const parent = dirname(current);
-    if (parent === current) return null;
-    current = parent;
-  }
+  return libraryPath ? { libraryPath, source: "vendor" } : null;
 }
 
 export function resolveRuntime(): RuntimeResolution {
@@ -141,8 +92,7 @@ export function resolveRuntime(): RuntimeResolution {
     return { libraryPath, source: "env" };
   }
 
-  const resolution =
-    resolvePackageRuntime() ?? resolveLocalVendorRuntime() ?? resolveMonorepoRuntime();
+  const resolution = resolvePackageRuntime() ?? resolveLocalVendorRuntime();
   if (resolution) return resolution;
 
   const packageHint = runtimePackageNames().join(", ") || "<no package for this platform>";

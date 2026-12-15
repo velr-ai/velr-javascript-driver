@@ -1,6 +1,11 @@
 export interface CsvOptions {
   /** Common field delimiter. With file inputs, the default is header detection. */
   delimiter?: string;
+  /**
+   * Separator within array and label fields. Defaults to semicolon and must
+   * differ from the field delimiter.
+   */
+  arrayDelimiter?: string;
   /** Cache and buffer budget. Defaults to 512 MiB. Minimum 1 MiB. */
   memoryBytes?: number;
   /** Input buffer and maximum field size. Defaults to 4 MiB. Minimum 1 KiB. */

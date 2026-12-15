@@ -27,6 +27,14 @@ function integerOption(value, name) {
   return value;
 }
 
+function delimiterOption(value, name) {
+  if (value !== undefined && (typeof value !== "string" || !value.isWellFormed() ||
+      value === "\0" || [...value].length !== 1)) {
+    throw new TypeError(`${name} must be a single Unicode character other than NUL.`);
+  }
+  return value;
+}
+
 function booleanOption(value, name) {
   if (value !== undefined && typeof value !== "boolean") throw new TypeError(`${name} must be a boolean.`);
   return value;
@@ -34,7 +42,7 @@ function booleanOption(value, name) {
 
 export function importCsv(destination, options) {
   pathArgument(destination, "destination");
-  const { files, manifest, delimiter, memoryBytes, readBufferBytes, badTolerance,
+  const { files, manifest, delimiter, arrayDelimiter, memoryBytes, readBufferBytes, badTolerance,
     skipDuplicateNodes, skipBadRelationships, reportFile, overwrite = false } = options ?? {};
   if ((files === undefined) === (manifest === undefined)) {
     throw new TypeError("Supply exactly one of files or manifest.");
@@ -46,16 +54,13 @@ export function importCsv(destination, options) {
   } else {
     source = { kind: "manifest", manifest: pathArgument(manifest, "manifest") };
   }
-  if (delimiter !== undefined && (typeof delimiter !== "string" || !delimiter.isWellFormed() ||
-      delimiter === "\0" || [...delimiter].length !== 1)) {
-    throw new TypeError("delimiter must be a single Unicode character other than NUL.");
-  }
   const request = {
     command: "csv",
     destination,
     source,
     options: {
-      delimiter,
+      delimiter: delimiterOption(delimiter, "delimiter"),
+      array_delimiter: delimiterOption(arrayDelimiter, "arrayDelimiter"),
       memory_bytes: integerOption(memoryBytes, "memoryBytes"),
       read_buffer_bytes: integerOption(readBufferBytes, "readBufferBytes"),
       bad_tolerance: integerOption(badTolerance, "badTolerance"),

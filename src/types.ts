@@ -4,9 +4,9 @@ export type QueryScalar = null | boolean | number | bigint | string;
 /**
  * A JSON-like value accepted by Velr query parameters.
  *
- * Parameters may be nested arrays or objects. JavaScript `bigint` values are
- * passed to Velr as signed 64-bit integers. Numbers must be finite; integer
- * numbers must be safe integers. Values outside these ranges throw
+ * Parameters may be nested arrays or plain objects. JavaScript `bigint` values
+ * are passed to Velr as signed 64-bit integers. Numbers may be finite or NaN.
+ * Integer numbers must be safe integers. Values outside these ranges throw
  * `VelrTypeError`. Parameters are bound separately from query text.
  */
 export type QueryValue =
@@ -44,7 +44,7 @@ export interface CreateOptions {
   readonly inlineEdgeProperties?: readonly string[];
 }
 
-/** Options accepted by query execution helpers. */
+/** Options accepted by query execution helpers. Unknown option names throw `VelrTypeError`. */
 export interface QueryOptions {
   /**
    * Non-negative safe integer cap on rows per result table, including every

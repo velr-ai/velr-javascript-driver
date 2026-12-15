@@ -6,8 +6,11 @@ It supports format versions 1.0.0, 1.1.0, 1.2.0, 2.0.0, and 3.0.0. Node.js 22
 or newer is required.
 
 ```sh
-npm install @velr-ai/velr-ontology
+npm install @velr-ai/velr-ontology@0.2.71
 ```
+
+This package uses ES modules. In CommonJS, load it from an async function with
+`await import("@velr-ai/velr-ontology")`.
 
 ```js
 import { readFileSync } from "node:fs";

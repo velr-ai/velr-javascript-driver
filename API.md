@@ -26,11 +26,12 @@ after parent closure. Keep parents open until their children are finished.
 In-memory databases
 cannot create fulltext or vector indexes. Use a file path for those features.
 
-Direct callbacks are synchronous: returned promises are not awaited. This applies
-to transactions, savepoint scopes, row visitors, and row mappers. The worker
-counterparts await supported callbacks. Explicit transaction cancellation may end
-the transaction; start a new one after it ends. Generic result types assert the
-caller's expected shape and do not validate returned data.
+Direct transaction and savepoint helpers reject async callbacks and returned
+thenables with `VelrTypeError`. Direct row visitors and mappers run
+synchronously. Worker counterparts await supported callbacks. Explicit
+transaction cancellation may end the transaction. Start a new one after it ends.
+Generic result types assert the caller's expected shape and do not validate
+returned data.
 
 ## Cell
 
@@ -335,7 +336,7 @@ Run a function inside a transaction.
 
 The transaction commits when `fn` returns successfully and rolls back when
 `fn` throws, unless the callback has already committed or rolled back.
-The callback must be synchronous: a returned promise is not awaited.
+An async callback or a returned thenable throws `VelrTypeError`.
 Use `VelrWorker.transaction()` for asynchronous callbacks. The return value
 of `fn` is returned unchanged; transaction failures throw `VelrError`.
 Consume and close result handles before the callback ends; copied cells,
@@ -369,7 +370,7 @@ query<T extends Record<string, unknown> = Record<string, unknown>>(
 
 ### Velr.explain
 
-Build an explain trace without executing the query.
+Return plan diagnostics using `EXPLAIN`.
 
 Accepts query text only, without parameter bindings or query options.
 Keep this connection and the returned trace open while reading it; closing
@@ -384,11 +385,12 @@ explain(cypher: string): ExplainTrace
 
 ### Velr.explainAnalyze
 
-Execute the query, including its writes, and return an analyzed explain trace.
+Return plan diagnostics using `EXPLAIN ANALYZE`.
 
 Accepts query text only, without parameter bindings or query options.
-Use `VelrTx.explainAnalyze()` and roll back that transaction when analysis
-writes should be discarded. Keep this connection and the trace open while
+Planning may evaluate intermediate steps in a rollback scope. Graph
+changes do not persist. The trace has no actual row counts or execution
+timings. Keep this connection and the trace open while
 reading it, then close the trace. Copied snapshots and strings survive
 closure; the live trace does not. Query/runtime failures throw `VelrError`,
 invalid host arguments throw `VelrTypeError`, and a closed connection
@@ -825,7 +827,7 @@ query<T extends Record<string, unknown> = Record<string, unknown>>(
 
 ### VelrTx.explain
 
-Explain query text inside this transaction without executing it.
+Return plan diagnostics using `EXPLAIN` inside this transaction.
 
 Parameter bindings and query options are not accepted. The returned trace
 requires this transaction and its connection to stay open; close it before
@@ -839,9 +841,10 @@ explain(cypher: string): ExplainTrace
 
 ### VelrTx.explainAnalyze
 
-Execute and profile query text inside this transaction, including writes.
+Return plan diagnostics using `EXPLAIN ANALYZE` inside this transaction.
 
-Changes remain part of this transaction; commit or roll back normally.
+Planning may evaluate intermediate steps in a rollback scope. Graph
+changes do not persist. The trace has no actual row counts or execution timings.
 Parameter bindings and query options are not accepted. Keep this transaction,
 its connection, and the returned trace open while reading, then close the
 trace before finalizing the transaction. Copied snapshots and strings survive
@@ -866,8 +869,10 @@ Run a function inside an anonymous savepoint.
 
 The savepoint is released when `fn` returns successfully and rolled back
 when `fn` throws, unless the callback already consumed it. Return values
-are passed through. The callback must be synchronous; promises are not
-awaited. Use the worker API for async callbacks.
+are passed through. Async callbacks throw `VelrTypeError` before the
+savepoint opens. If the callback returns a thenable, the helper throws
+`VelrTypeError` and rolls back an active savepoint. Use the worker API for
+async callbacks.
 
 ```ts
 withSavepoint<T>(fn: (savepoint: Savepoint) => T): T
@@ -890,8 +895,10 @@ savepointNamed(name: string): Savepoint
 Run a function inside a named savepoint.
 
 The savepoint is released on success and rolled back on failure, unless the
-callback already consumed it. The callback must be synchronous; promises
-are not awaited. Use the worker API for async callbacks.
+callback already consumed it. Async callbacks throw `VelrTypeError`
+before the savepoint opens. If the callback returns a thenable, the helper
+throws `VelrTypeError` and rolls back an active savepoint. Use the worker
+API for async callbacks.
 
 ```ts
 withSavepointNamed<T>(name: string, fn: (savepoint: Savepoint) => T): T
@@ -2060,9 +2067,9 @@ export type QueryScalar = null | boolean | number | bigint | string;
 
 A JSON-like value accepted by Velr query parameters.
 
-Parameters may be nested arrays or objects. JavaScript `bigint` values are
-passed to Velr as signed 64-bit integers. Numbers must be finite; integer
-numbers must be safe integers. Values outside these ranges throw
+Parameters may be nested arrays or plain objects. JavaScript `bigint` values
+are passed to Velr as signed 64-bit integers. Numbers may be finite or NaN.
+Integer numbers must be safe integers. Values outside these ranges throw
 `VelrTypeError`. Parameters are bound separately from query text.
 
 ```ts
@@ -2124,7 +2131,7 @@ export interface CreateOptions {
 
 ## QueryOptions
 
-Options accepted by query execution helpers.
+Options accepted by query execution helpers. Unknown option names throw `VelrTypeError`.
 
 ```ts
 export interface QueryOptions {
@@ -2746,7 +2753,7 @@ async query<T extends Record<string, unknown> = Record<string, unknown>>(
 
 ### VelrWorker.explain
 
-Explain query text without executing it; accepts no parameter bindings or options.
+Return plan diagnostics using `EXPLAIN`. Accepts no parameter bindings or options.
 
 Keep this connection and the returned trace open until reading finishes,
 then close the trace. Closing the parent invalidates it. Copied `snapshot()`
@@ -2761,15 +2768,15 @@ async explain(cypher: string): Promise<VelrWorkerExplainTrace>
 
 ### VelrWorker.explainAnalyze
 
-Execute and profile query text, including its writes, and return a trace.
+Return plan diagnostics using `EXPLAIN ANALYZE`.
 
-Accepts no parameter bindings or query options. To discard analysis writes,
-use `VelrWorkerTx.explainAnalyze()` and roll back its transaction. Keep this
-connection and the returned trace open while reading, then close the trace.
+Accepts no parameter bindings or query options. Planning may evaluate
+intermediate steps in a rollback scope. Graph changes do not persist. The
+trace has no actual row counts or execution timings. Keep this connection
+and the returned trace open while reading, then close the trace.
 Copied snapshots and compact strings survive handle closure. Query/runtime
 failures reject with `VelrError`, invalid host arguments with `VelrTypeError`;
-closed or invalidated worker handles may reject with a `VelrStateError`
-or `VelrStateError`.
+closed or invalidated worker handles may reject with a `VelrStateError`.
 
 ```ts
 async explainAnalyze(cypher: string): Promise<VelrWorkerExplainTrace>
@@ -3303,14 +3310,13 @@ async query<T extends Record<string, unknown> = Record<string, unknown>>(
 
 ### VelrWorkerTx.explain
 
-Explain query text in this transaction without executing it.
+Return plan diagnostics using `EXPLAIN` inside this transaction.
 
 Accepts no parameter bindings or query options. Keep the trace, transaction,
 and connection open while reading; close the trace before finalization.
 Copied snapshots and compact strings remain usable afterward. Query/runtime
 failures reject with `VelrError`, invalid host arguments with `VelrTypeError`;
-closed or invalidated handles may reject with a `VelrStateError` or
-`VelrStateError`.
+closed or invalidated handles may reject with a `VelrStateError`.
 
 ```ts
 async explain(cypher: string): Promise<VelrWorkerExplainTrace>
@@ -3318,9 +3324,10 @@ async explain(cypher: string): Promise<VelrWorkerExplainTrace>
 
 ### VelrWorkerTx.explainAnalyze
 
-Execute and profile query text in this transaction, including its writes.
+Return plan diagnostics using `EXPLAIN ANALYZE` inside this transaction.
 
-Changes remain part of this transaction; commit or roll back normally.
+Planning may evaluate intermediate steps in a rollback scope. Graph
+changes do not persist. The trace has no actual row counts or execution timings.
 Accepts no parameter bindings or query options. Keep the trace, transaction,
 and connection open while reading; close the trace before finalization.
 Copied snapshots and compact strings survive closure. Query/runtime failures

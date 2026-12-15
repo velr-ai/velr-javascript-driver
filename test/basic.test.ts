@@ -225,6 +225,28 @@ describe("Velr JavaScript driver", () => {
     expect(rows).toEqual([{ name: "Grace", age: 41 }]);
   });
 
+  it("binds NaN in scalar, nested and packed row parameters", () => {
+    using db = openOrSkip();
+    if (!db) return;
+
+    db.run("CREATE (:NaNBinding {scalar: $scalar, values: $payload.values, label: $payload.label})", {
+      params: { scalar: NaN, payload: { values: [1.25, NaN], label: "NaN" } }
+    });
+    expect(db.query(
+      "MATCH (n:NaNBinding) RETURN n.scalar AS scalar, n.values[1] AS nested, n.label AS label"
+    )).toEqual([{ scalar: NaN, nested: NaN, label: "NaN" }]);
+
+    db.transaction((tx) => {
+      expect(tx.query(
+        "UNWIND $rows AS row RETURN row.value AS scalar, row.parts[0] AS nested, row.parts[1] AS label",
+        { params: { rows: [{ value: NaN, parts: [NaN, "NaN"] }] } }
+      )).toEqual([{ scalar: NaN, nested: NaN, label: "NaN" }]);
+      tx.run("MATCH (n:NaNBinding) SET n.scalar = $value", { params: { value: NaN } });
+    });
+    expect(db.query("MATCH (n:NaNBinding) RETURN n.scalar AS scalar")).toEqual([{ scalar: NaN }]);
+    expect(() => db.run("RETURN $value", { params: { value: [Infinity] } })).toThrow(/infinite/);
+  });
+
   it("passes list-of-map parameters without changing map shape", () => {
     using db = openOrSkip();
     if (!db) return;
@@ -283,7 +305,7 @@ describe("Velr JavaScript driver", () => {
     using db = openOrSkip();
     if (!db) return;
 
-    expect(() => db.run("RETURN 1", { params: [] as any })).toThrow("query params must be an object");
+    expect(() => db.run("RETURN 1", { params: [] as any })).toThrow("query params must be a plain object");
   });
 
   it("supports transaction helper rollback on throw", () => {
@@ -674,6 +696,19 @@ describe("Velr JavaScript driver", () => {
     } catch (err) {
       if (vectorUnavailable(err)) return;
       throw err;
+    }
+  });
+
+  it("binds scalar and nested NaN parameters in the worker", async () => {
+    const db = await openWorkerOrSkip();
+    if (!db) return;
+
+    try {
+      expect(await db.query("RETURN $scalar AS scalar, $nested.value[0] AS nested, $nested.label AS label", {
+        params: { scalar: NaN, nested: { value: [NaN], label: "NaN" } }
+      })).toEqual([{ scalar: NaN, nested: NaN, label: "NaN" }]);
+    } finally {
+      await db.close();
     }
   });
 

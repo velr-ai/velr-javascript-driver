@@ -4,8 +4,11 @@
 with the Velr driver. Install matching releases of the driver and add-on.
 
 ```sh
-npm install @velr-ai/velr @velr-ai/velr-gds
+npm install @velr-ai/velr@0.2.71 @velr-ai/velr-gds@0.2.71
 ```
+
+This package uses ES modules. In CommonJS, load it from an async function with
+`await import("@velr-ai/velr-gds")`.
 
 ```js
 import { Velr } from "@velr-ai/velr";

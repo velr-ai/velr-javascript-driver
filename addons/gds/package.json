@@ -1,16 +1,46 @@
 {
   "name": "@velr-ai/velr-gds",
-  "version": "0.0.0",
+  "version": "0.2.71",
   "description": "Graph Data Science procedures and algorithms for Velr",
   "type": "module",
   "license": "MIT",
   "exports": {
-    ".": { "types": "./index.d.ts", "import": "./index.mjs" },
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs"
+    },
     "./package.json": "./package.json"
   },
   "types": "./index.d.ts",
-  "files": ["index.mjs", "index.d.ts", "native.mjs", "README.md", "LICENSE"],
-  "engines": { "node": ">=22" },
-  "peerDependencies": { "@velr-ai/velr": "0.0.0" },
-  "publishConfig": { "access": "public" }
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "native.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "peerDependencies": {
+    "@velr-ai/velr": "0.2.71"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/velr-ai/velr-javascript-driver.git",
+    "directory": "addons/gds"
+  },
+  "bugs": {
+    "url": "https://github.com/velr-ai/velr-javascript-driver/issues"
+  },
+  "optionalDependencies": {
+    "@velr-ai/velr-gds-darwin-arm64": "0.2.71",
+    "@velr-ai/velr-gds-darwin-x64": "0.2.71",
+    "@velr-ai/velr-gds-linux-x64-gnu": "0.2.71",
+    "@velr-ai/velr-gds-linux-arm64-gnu": "0.2.71",
+    "@velr-ai/velr-gds-win32-x64-msvc": "0.2.71"
+  }
 }

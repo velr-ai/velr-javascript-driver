@@ -1,6 +1,7 @@
 import koffi from "koffi";
 
-import { VelrError, VelrTypeError, decodeErrorDetails, nativeError } from "../errors.js";
+import { VelrError, VelrTypeError, decodeErrorDetails, nativeError, vectorEmbedderErrorMessage } from "../errors.js";
+import { isQueryMap } from "../query-arguments.js";
 import { resolveRuntime, type RuntimeResolution } from "../runtime/resolve.js";
 import type {
   QueryParams,
@@ -669,8 +670,10 @@ function createBindings(resolution: RuntimeResolution): NativeBindings {
     sqlite_plan_count: "size_t"
   });
 
+  // Keep the caller's writable error buffer as a pointer. Koffi decodes
+  // a char pointer passed to a callback as a JavaScript string.
   const vectorEmbedderCallback = koffi.proto(
-    "velr_code velr_vector_embedder_callback(void *user_data, const velr_vector_embedding_input *inputs, size_t input_count, size_t dimensions, float *out_vectors, char *err_buf, size_t err_buf_len)"
+    "velr_code velr_vector_embedder_callback(void *user_data, const velr_vector_embedding_input *inputs, size_t input_count, size_t dimensions, float *out_vectors, void *err_buf, size_t err_buf_len)"
   );
 
   const required = (prototype: string) => native.func(prototype);
@@ -718,13 +721,15 @@ function createBindings(resolution: RuntimeResolution): NativeBindings {
     velr_exec_start_with_options: optional("velr_code velr_exec_start_with_options(velr_db *db, const char *cypher, const velr_query_options *opts, _Out_ velr_stream **out_stream, _Out_ void **out_err)"),
     velr_query_control_new: optional("velr_query_control *velr_query_control_new(uint64_t timeout_ns)"),
     velr_query_control_cancel: optional("void velr_query_control_cancel(velr_query_control *control)"),
-    velr_query_control_status: optional("velr_code velr_query_control_status(const velr_query_control *control)"),
+    // Koffi 2 decodes a worker's borrowed pointer without a native type tag.
+    // Accept that opaque pointer for operations that use a borrowed control.
+    velr_query_control_status: optional("velr_code velr_query_control_status(const void *control)"),
     velr_query_control_free: optional("void velr_query_control_free(velr_query_control *control)"),
-    velr_exec_start_with_control: optional("velr_code velr_exec_start_with_control(velr_db *db, const char *cypher, const velr_query_options *opts, const velr_query_control *control, _Out_ velr_stream **out_stream, _Out_ void **out_err)"),
-    velr_exec_one_with_control: optional("velr_code velr_exec_one_with_control(velr_db *db, const char *cypher, const velr_query_options *opts, const velr_query_control *control, _Out_ velr_table **out_table, _Out_ void **out_err)"),
-    velr_run_with_control: optional("velr_code velr_run_with_control(velr_db *db, const char *cypher, const velr_query_options *opts, const velr_query_control *control, _Out_ void **out_err)"),
-    velr_tx_exec_start_with_control: optional("velr_code velr_tx_exec_start_with_control(velr_tx *tx, const char *cypher, const velr_query_options *opts, const velr_query_control *control, _Out_ velr_stream_tx **out_stream, _Out_ void **out_err)"),
-    velr_tx_run_with_control: optional("velr_code velr_tx_run_with_control(velr_tx *tx, const char *cypher, const velr_query_options *opts, const velr_query_control *control, _Out_ void **out_err)"),
+    velr_exec_start_with_control: optional("velr_code velr_exec_start_with_control(velr_db *db, const char *cypher, const velr_query_options *opts, const void *control, _Out_ velr_stream **out_stream, _Out_ void **out_err)"),
+    velr_exec_one_with_control: optional("velr_code velr_exec_one_with_control(velr_db *db, const char *cypher, const velr_query_options *opts, const void *control, _Out_ velr_table **out_table, _Out_ void **out_err)"),
+    velr_run_with_control: optional("velr_code velr_run_with_control(velr_db *db, const char *cypher, const velr_query_options *opts, const void *control, _Out_ void **out_err)"),
+    velr_tx_exec_start_with_control: optional("velr_code velr_tx_exec_start_with_control(velr_tx *tx, const char *cypher, const velr_query_options *opts, const void *control, _Out_ velr_stream_tx **out_stream, _Out_ void **out_err)"),
+    velr_tx_run_with_control: optional("velr_code velr_tx_run_with_control(velr_tx *tx, const char *cypher, const velr_query_options *opts, const void *control, _Out_ void **out_err)"),
     velr_run: required("velr_code velr_run(velr_db *db, const char *cypher, _Out_ void **out_err)"),
     velr_run_with_options: required("velr_code velr_run_with_options(velr_db *db, const char *cypher, const velr_query_options *opts, _Out_ void **out_err)"),
     velr_exec_one: required("velr_code velr_exec_one(velr_db *db, const char *cypher, _Out_ velr_table **out_table, _Out_ void **out_err)"),
@@ -810,7 +815,7 @@ export function queryControlAddress(control: NativePointer): bigint {
 export function queryControlFromAddress(address: bigint): NativePointer {
   const pointer = Buffer.alloc(koffi.sizeof("uintptr_t"));
   koffi.encode(pointer, "uintptr_t", address);
-  return koffi.decode(pointer, "velr_query_control *");
+  return koffi.decode(pointer, "void *");
 }
 
 export function outInt(initial = 0): number[] {
@@ -943,9 +948,7 @@ export function buildQueryParams(
   rowMapColumnHints?: RowMapColumnHints
 ): NativePointer {
   if (params == null) return null;
-  if (typeof params !== "object" || Array.isArray(params)) {
-    throw new VelrTypeError("query params must be an object");
-  }
+  if (!isQueryMap(params)) throw new VelrTypeError("query params must be a plain object");
 
   const { lib } = getBindings();
   const handle = lib.velr_query_params_new();
@@ -991,7 +994,9 @@ function setQueryParam(
     return;
   }
   if (typeof value === "number") {
-    if (!Number.isFinite(value)) throw new VelrTypeError(`parameter ${name} must be finite`);
+    if (value === Infinity || value === -Infinity) {
+      throw new VelrTypeError(`parameter ${name} cannot be infinite`);
+    }
     if (Number.isInteger(value)) {
       if (!Number.isSafeInteger(value)) {
         throw new VelrTypeError(`integer parameter ${name} is not safely representable; pass a bigint`);
@@ -1014,10 +1019,6 @@ function setQueryParam(
 
   const jsonView = makeStrView(queryValueToJson(value, `parameter ${name}`));
   check(lib.velr_query_params_set_json(handle, nameView.view, jsonView.view, outErrValue), outErrValue);
-}
-
-function isQueryMap(value: QueryValue): value is { readonly [key: string]: QueryValue } {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 export function queryParamRowMapRequiredColumns(cypher: string, paramName: string): readonly string[] | null {
@@ -1462,8 +1463,8 @@ function writePackedParamCell(
     return true;
   }
   if (typeof value === "number") {
-    if (!Number.isFinite(value)) {
-      throw new VelrTypeError(`${paramCellWhat(what, rowIndex, column)} must be finite`);
+    if (value === Infinity || value === -Infinity) {
+      throw new VelrTypeError(`${paramCellWhat(what, rowIndex, column)} cannot be infinite`);
     }
     if (Number.isInteger(value)) {
       if (!Number.isSafeInteger(value)) {
@@ -1554,8 +1555,8 @@ function queryValueToParamCell(
     return { ty: CellKind.Int64, i64_: value, f64_: 0, ptr: null, len: 0 };
   }
   if (typeof value === "number") {
-    if (!Number.isFinite(value)) {
-      throw new VelrTypeError(`${paramCellWhat(what, rowIndex, column)} must be finite`);
+    if (value === Infinity || value === -Infinity) {
+      throw new VelrTypeError(`${paramCellWhat(what, rowIndex, column)} cannot be infinite`);
     }
     if (Number.isInteger(value)) {
       if (!Number.isSafeInteger(value)) {
@@ -1603,32 +1604,49 @@ function validateParamName(name: string): void {
 }
 
 function queryValueToJson(value: QueryValue, what: string): string {
-  if (value === null) return "null";
-  if (typeof value === "boolean") return value ? "true" : "false";
-  if (typeof value === "string") return JSON.stringify(value);
-  if (typeof value === "bigint") {
-    checkI64Range(value, what);
-    return value.toString();
+  const path: (string | number)[] = [];
+  const nonfinite: [readonly (string | number)[], "NaN"][] = [];
+
+  function encodeNested(input: QueryValue, label: string, key: string | number): string {
+    path.push(key);
+    const encoded = encode(input, label);
+    path.pop();
+    return encoded;
   }
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) throw new VelrTypeError(`${what} must be finite`);
-    if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
-      throw new VelrTypeError(`${what} integer is not safely representable; pass a bigint`);
+
+  function encode(input: QueryValue, label: string): string {
+    if (input === null) return "null";
+    if (typeof input === "boolean") return input ? "true" : "false";
+    if (typeof input === "string") return JSON.stringify(input);
+    if (typeof input === "bigint") {
+      checkI64Range(input, label);
+      return input.toString();
     }
-    return JSON.stringify(value);
+    if (typeof input === "number") {
+      if (!Number.isFinite(input)) {
+        if (!Number.isNaN(input)) throw new VelrTypeError(`${label} cannot be infinite`);
+        nonfinite.push([[...path], "NaN"]);
+        return "null";
+      }
+      if (Number.isInteger(input) && !Number.isSafeInteger(input)) {
+        throw new VelrTypeError(`${label} integer is not safely representable; pass a bigint`);
+      }
+      return JSON.stringify(input);
+    }
+    if (Array.isArray(input)) {
+      return `[${input.map((item, index) => encodeNested(item, `${label}[${index}]`, index)).join(",")}]`;
+    }
+    if (isQueryMap(input)) {
+      return `{${Object.entries(input)
+        .map(([key, nested]) => `${JSON.stringify(key)}:${encodeNested(nested, `${label}.${key}`, key)}`)
+        .join(",")}}`;
+    }
+    if (typeof input === "object") throw new VelrTypeError(`${label} must be a plain object or an array`);
+    throw new VelrTypeError(`${label} has unsupported value type`);
   }
-  if (Array.isArray(value)) {
-    return `[${value.map((item, index) => queryValueToJson(item, `${what}[${index}]`)).join(",")}]`;
-  }
-  if (typeof value === "object") {
-    return `{${Object.entries(value)
-      .map(([key, nested]) => {
-        if (typeof key !== "string") throw new VelrTypeError(`${what} map keys must be strings`);
-        return `${JSON.stringify(key)}:${queryValueToJson(nested, `${what}.${key}`)}`;
-      })
-      .join(",")}}`;
-  }
-  throw new VelrTypeError(`${what} has unsupported value type`);
+
+  const json = encode(value, what);
+  return nonfinite.length === 0 ? json : `\0velr-param-v1\n[${json},${JSON.stringify(nonfinite)}]`;
 }
 
 function checkI64Range(value: bigint, what: string): void {
@@ -1665,8 +1683,7 @@ function rowMapColumnHintsForCypher(
   cypher: string,
   params: QueryParams | null | undefined
 ): RowMapColumnHints | undefined {
-  if (params == null) return undefined;
-  if (typeof params !== "object" || Array.isArray(params)) return undefined;
+  if (!isQueryMap(params)) return undefined;
 
   let hints: Map<string, readonly string[]> | undefined;
   for (const [name, value] of Object.entries(params)) {
@@ -1721,7 +1738,11 @@ export function registerVectorCallback(embedder: VectorEmbedder): NativePointer 
       encodeVectorOutput(outVectors, flat);
       return VelrCode.OK;
     } catch (err) {
-      writeCallbackError(errBuf, errBufLen, err instanceof Error ? err.message : String(err));
+      try {
+        writeCallbackError(errBuf, errBufLen, vectorEmbedderErrorMessage(err));
+      } catch {
+        // The native caller can report a fallback error from the return code.
+      }
       return VelrCode.EERR;
     }
   };

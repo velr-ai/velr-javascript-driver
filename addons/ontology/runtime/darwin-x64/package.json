@@ -1,0 +1,33 @@
+{
+  "name": "@velr-ai/velr-ontology-darwin-x64",
+  "version": "0.2.71",
+  "description": "Validate ontology documents and apply reviewed schema plans to Velr for darwin x64",
+  "license": "LicenseRef-Velr-Runtime-Binary-Redistribution-License AND Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/velr-ai/velr-javascript-driver.git",
+    "directory": "addons/ontology/runtime/darwin-x64"
+  },
+  "bugs": {
+    "url": "https://github.com/velr-ai/velr-javascript-driver/issues"
+  },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "prebuilt",
+    "README.md",
+    "LICENSE.runtime",
+    "LICENSE-APACHE-2.0",
+    "NOTICE.schemas"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "name": "@velr-ai/velr-ontology-linux-arm64-gnu",
+  "version": "0.2.71",
+  "description": "Validate ontology documents and apply reviewed schema plans to Velr for linux arm64",
+  "license": "LicenseRef-Velr-Runtime-Binary-Redistribution-License AND Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/velr-ai/velr-javascript-driver.git",
+    "directory": "addons/ontology/runtime/linux-arm64-gnu"
+  },
+  "bugs": {
+    "url": "https://github.com/velr-ai/velr-javascript-driver/issues"
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "prebuilt",
+    "README.md",
+    "LICENSE.runtime",
+    "LICENSE-APACHE-2.0",
+    "NOTICE.schemas"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "libc": [
+    "glibc"
+  ]
+}

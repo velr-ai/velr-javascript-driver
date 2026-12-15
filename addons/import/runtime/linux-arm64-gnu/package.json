@@ -1,0 +1,34 @@
+{
+  "name": "@velr-ai/velr-import-linux-arm64-gnu",
+  "version": "0.2.71",
+  "description": "Bulk load local CSV files into a Velr database for linux arm64",
+  "license": "LicenseRef-Velr-Runtime-Binary-Redistribution-License",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/velr-ai/velr-javascript-driver.git",
+    "directory": "addons/import/runtime/linux-arm64-gnu"
+  },
+  "bugs": {
+    "url": "https://github.com/velr-ai/velr-javascript-driver/issues"
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "prebuilt",
+    "README.md",
+    "LICENSE.runtime"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "libc": [
+    "glibc"
+  ]
+}

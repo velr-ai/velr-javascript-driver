@@ -1,0 +1,31 @@
+{
+  "name": "@velr-ai/velr-import-darwin-arm64",
+  "version": "0.2.71",
+  "description": "Bulk load local CSV files into a Velr database for darwin arm64",
+  "license": "LicenseRef-Velr-Runtime-Binary-Redistribution-License",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/velr-ai/velr-javascript-driver.git",
+    "directory": "addons/import/runtime/darwin-arm64"
+  },
+  "bugs": {
+    "url": "https://github.com/velr-ai/velr-javascript-driver/issues"
+  },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "prebuilt",
+    "README.md",
+    "LICENSE.runtime"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

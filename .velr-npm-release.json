@@ -1,6 +1,6 @@
 {
-  "version": "0.2.70",
-  "sourceCommit": "b6bececdb2e1ba2dd813807361867629806dd70f",
+  "version": "0.2.71",
+  "sourceCommit": "f84ef64bf7cf3cd4ec6f20a19572310b7f88c5c2",
   "packages": [
     {
       "name": "@velr-ai/runtime-darwin-arm64",
@@ -25,6 +25,78 @@
     {
       "name": "@velr-ai/velr",
       "directory": "."
+    },
+    {
+      "name": "@velr-ai/velr-gds-darwin-arm64",
+      "directory": "addons/gds/runtime/darwin-arm64"
+    },
+    {
+      "name": "@velr-ai/velr-gds-darwin-x64",
+      "directory": "addons/gds/runtime/darwin-x64"
+    },
+    {
+      "name": "@velr-ai/velr-gds-linux-x64-gnu",
+      "directory": "addons/gds/runtime/linux-x64-gnu"
+    },
+    {
+      "name": "@velr-ai/velr-gds-linux-arm64-gnu",
+      "directory": "addons/gds/runtime/linux-arm64-gnu"
+    },
+    {
+      "name": "@velr-ai/velr-gds-win32-x64-msvc",
+      "directory": "addons/gds/runtime/win32-x64-msvc"
+    },
+    {
+      "name": "@velr-ai/velr-gds",
+      "directory": "addons/gds"
+    },
+    {
+      "name": "@velr-ai/velr-import-darwin-arm64",
+      "directory": "addons/import/runtime/darwin-arm64"
+    },
+    {
+      "name": "@velr-ai/velr-import-darwin-x64",
+      "directory": "addons/import/runtime/darwin-x64"
+    },
+    {
+      "name": "@velr-ai/velr-import-linux-x64-gnu",
+      "directory": "addons/import/runtime/linux-x64-gnu"
+    },
+    {
+      "name": "@velr-ai/velr-import-linux-arm64-gnu",
+      "directory": "addons/import/runtime/linux-arm64-gnu"
+    },
+    {
+      "name": "@velr-ai/velr-import-win32-x64-msvc",
+      "directory": "addons/import/runtime/win32-x64-msvc"
+    },
+    {
+      "name": "@velr-ai/velr-import",
+      "directory": "addons/import"
+    },
+    {
+      "name": "@velr-ai/velr-ontology-darwin-arm64",
+      "directory": "addons/ontology/runtime/darwin-arm64"
+    },
+    {
+      "name": "@velr-ai/velr-ontology-darwin-x64",
+      "directory": "addons/ontology/runtime/darwin-x64"
+    },
+    {
+      "name": "@velr-ai/velr-ontology-linux-x64-gnu",
+      "directory": "addons/ontology/runtime/linux-x64-gnu"
+    },
+    {
+      "name": "@velr-ai/velr-ontology-linux-arm64-gnu",
+      "directory": "addons/ontology/runtime/linux-arm64-gnu"
+    },
+    {
+      "name": "@velr-ai/velr-ontology-win32-x64-msvc",
+      "directory": "addons/ontology/runtime/win32-x64-msvc"
+    },
+    {
+      "name": "@velr-ai/velr-ontology",
+      "directory": "addons/ontology"
     }
   ]
 }

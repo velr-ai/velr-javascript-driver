@@ -51,11 +51,12 @@ after parent closure. Keep parents open until their children are finished.
 In-memory databases
 cannot create fulltext or vector indexes. Use a file path for those features.
 
-Direct callbacks are synchronous: returned promises are not awaited. This applies
-to transactions, savepoint scopes, row visitors, and row mappers. The worker
-counterparts await supported callbacks. Explicit transaction cancellation may end
-the transaction; start a new one after it ends. Generic result types assert the
-caller's expected shape and do not validate returned data.
+Direct transaction and savepoint helpers reject async callbacks and returned
+thenables with \`VelrTypeError\`. Direct row visitors and mappers run
+synchronously. Worker counterparts await supported callbacks. Explicit
+transaction cancellation may end the transaction. Start a new one after it ends.
+Generic result types assert the caller's expected shape and do not validate
+returned data.
 
 `;
 // Backticks in the prologue are escaped above to keep this source readable.

@@ -1,16 +1,46 @@
 {
   "name": "@velr-ai/velr-import",
-  "version": "0.0.0",
+  "version": "0.2.71",
   "description": "Bulk load local CSV files into a Velr database",
   "type": "module",
   "license": "MIT",
   "exports": {
-    ".": { "types": "./index.d.ts", "import": "./index.mjs" },
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs"
+    },
     "./package.json": "./package.json"
   },
   "types": "./index.d.ts",
-  "files": ["index.mjs", "index.d.ts", "native.mjs", "README.md", "LICENSE"],
-  "engines": { "node": ">=22" },
-  "dependencies": { "koffi": ">=2.11.0 <4" },
-  "publishConfig": { "access": "public" }
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "native.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "koffi": ">=2.11.0 <4"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/velr-ai/velr-javascript-driver.git",
+    "directory": "addons/import"
+  },
+  "bugs": {
+    "url": "https://github.com/velr-ai/velr-javascript-driver/issues"
+  },
+  "optionalDependencies": {
+    "@velr-ai/velr-import-darwin-arm64": "0.2.71",
+    "@velr-ai/velr-import-darwin-x64": "0.2.71",
+    "@velr-ai/velr-import-linux-x64-gnu": "0.2.71",
+    "@velr-ai/velr-import-linux-arm64-gnu": "0.2.71",
+    "@velr-ai/velr-import-win32-x64-msvc": "0.2.71"
+  }
 }

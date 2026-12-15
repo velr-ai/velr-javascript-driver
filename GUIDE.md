@@ -13,8 +13,14 @@ scope ends; worker examples explicitly await cleanup. See
 
 Use `$name` in Cypher and omit `$` from `params` keys. Bound values are data,
 not query text. Parameters accept `null`, booleans, signed 64-bit integers,
-finite numbers, strings, nested arrays, and objects with string keys. Integer
-`number` values must be safe integers; use `bigint` outside that range.
+finite numbers, NaN, strings, nested arrays, and plain objects with string keys.
+Integer `number` values must be safe integers. Use `bigint` outside that range.
+Convert other JavaScript objects to supported values before binding. For
+example, pass a date as an ISO string and use Cypher `date($value)` to read it as
+a date. Pass a typed array as a list with `Array.from(values)`. Unsupported
+parameter values and unknown query option names raise `VelrTypeError`. Both
+drivers can skip unreferenced fields when `UNWIND` projects fields from a row
+batch.
 
 ```ts
 import { Velr } from "@velr-ai/velr";
@@ -30,8 +36,8 @@ const rows = db.query(
 console.log(rows); // [{ name: 'Alice' }]
 ```
 
-Invalid parameter values throw `VelrTypeError`; an unbound parameter is a query
-error. Bind values separately instead of interpolating them into Cypher strings.
+An unbound parameter is a query error. Bind values separately from the Cypher
+text.
 
 ## Query execution
 
@@ -206,6 +212,11 @@ Lists, maps, and graph entities are JSON cells. They are parsed with `JSON.parse
 by default, which can round large nested integers. `parseJson: false` retains
 raw JSON text; `decodeText: false` returns text/JSON bytes instead of strings.
 
+When a result contains a graph entity, its JSON `elementId` field contains the
+legacy decimal ID. A node and a relationship can have the same legacy ID.
+Project the Cypher expression `elementId(entity)` to get an opaque identifier
+that distinguishes the two.
+
 ```ts
 import { Velr } from "@velr-ai/velr";
 
@@ -372,10 +383,13 @@ console.log(db.query("MATCH (p:Person) RETURN p.name AS name")); // [{ name: 'Al
 ```
 
 Direct `transaction()`, `withSavepoint()`, and `withSavepointNamed()` callbacks
-must be synchronous. A successful callback commits/releases its scope, and a
-thrown exception rolls it back, unless the callback already consumed that
-scope. Returned promises are not awaited. The callback result is returned;
-result handles cannot escape a completed transaction.
+must be synchronous. A successful callback commits or releases its scope, and a
+thrown exception rolls it back, unless the callback already consumed that scope.
+The direct helpers raise `VelrTypeError` before invoking an async function. If a
+callback returns a promise or another thenable, the helper rolls back its active
+scope and raises `VelrTypeError`. Use the worker transaction and savepoint
+helpers for asynchronous work. Copy result values before the direct callback
+finishes if you need to keep them.
 
 ### Named savepoints
 
@@ -934,11 +948,15 @@ fields including `surface`, `source_label`, `target_label`, `required`,
 
 ## Explain plans
 
-`explain()` builds an `ExplainTrace` without executing a query.
-`explainAnalyze()` executes it, including writes. The trace supports indexed
-access, owned `snapshot()` data, and `toCompactString()`. Diagnostic text can
-change between versions. These APIs also exist on transactions and workers.
-Use an explicit transaction and rollback when analyzed writes should be discarded.
+`explain()` and `explainAnalyze()` return plan diagnostics as an
+`ExplainTrace`. Planning may evaluate intermediate steps in a rollback scope.
+Graph changes do not persist, even if you commit the surrounding transaction.
+The trace has no actual row counts or execution timings. Use `run()` when
+you want to apply writes.
+
+The trace supports indexed access, owned `snapshot()` data, and
+`toCompactString()`. Diagnostic text can change between versions. These APIs
+also exist on transactions and workers.
 
 ```ts
 import { Velr } from "@velr-ai/velr";
@@ -955,7 +973,7 @@ db.run("CREATE (:Person {name:'Alice'})");
     using trace = tx.explainAnalyze("CREATE (:Person {name:'Temporary'})");
     console.log(trace.planCount()); // 1
   }
-  tx.rollback();
+  tx.commit();
 }
 console.log(db.query("MATCH (p:Person) RETURN count(p) AS count")); // [{ count: 1 }]
 ```
@@ -1082,8 +1100,9 @@ try {
 ## Deployment configuration
 
 Install npm optional dependencies so the runtime package for your platform is
-available. For a custom compatible runtime, set `VELR_NATIVE_LIBRARY` to its
-absolute library path before the first connection opens; `VELR_LIB` is an alias.
+available. To use a custom or locally built runtime, set `VELR_NATIVE_LIBRARY`
+to its absolute library path before the first connection opens. `VELR_LIB` is
+an alias.
 The direct and worker APIs must load the same runtime. Missing runtime features
 raise `VelrError`. `VELR_CACHE_DIR` is not a JS driver setting. Browsers are unsupported.
 

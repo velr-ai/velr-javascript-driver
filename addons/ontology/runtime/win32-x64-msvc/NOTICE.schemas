@@ -1,0 +1,13 @@
+# Bundled ontology schemas
+
+These are unmodified JSON Schema documents from the [Ontology Graph Specification](https://github.com/neo4j/ontology-graph-spec), copyright Neo4j, Inc. and contributors. They are distributed under the [Apache License 2.0](LICENSE-APACHE-2.0).
+
+| Version | Published schema | SHA-256 |
+|---|---|---|
+| 1.0.0 | [schema.json](https://neo4j.com/docs/ontology-graph-spec/1.0.0/schema.json) | `1b0fa49e8a0793c2f5bc3ec02245309c766f1a994cb10af6bedb599064ab0458` |
+| 1.1.0 | [schema.json](https://neo4j.com/docs/ontology-graph-spec/1.1.0/schema.json) | `c8fc0021c86b944a3090e7c5e084409970274fdabea79c8b715976fc09da78eb` |
+| 1.2.0 | [schema.json](https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json) | `415ef0f4b1400106e258f6b3b3c4e885a17c976e7637645624a501e2dcb66699` |
+| 2.0.0 | [schema.json](https://neo4j.com/docs/ontology-graph-spec/2.0.0/schema.json) | `313ccbb28708dab690c6e5b9c6445ed25af0c7fc7f773c73dfd17ea1e859ee58` |
+| 3.0.0 | [schema.json](https://neo4j.com/docs/ontology-graph-spec/3.0.0/schema.json) | `f12a79149d4bc7f27f771b0c32d1d7520a059625da2defebef6cb06f8490efcc` |
+
+The validator selects a bundled schema by its released URL. It does not retrieve schemas supplied by a document.

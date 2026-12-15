@@ -219,3 +219,11 @@ export function nativeError(message: string, options: VelrErrorOptions): VelrErr
     ? new VelrQueryError(message, normalized)
     : new VelrError(message, normalized);
 }
+
+export function vectorEmbedderErrorMessage(error: unknown): string {
+  try {
+    return String(error instanceof Error ? error.message : error);
+  } catch {
+    return "vector embedder callback failed";
+  }
+}

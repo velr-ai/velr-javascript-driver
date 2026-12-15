@@ -9,7 +9,8 @@
 import { Worker } from "node:worker_threads";
 
 import { Cell, VelrError, VelrQueryError, VelrStateError, VelrTypeError, type VelrErrorDetails } from "../index.js";
-import { detailsFromWire } from "../errors.js";
+import { detailsFromWire, vectorEmbedderErrorMessage } from "../errors.js";
+import { containsUnsupportedParameterValue, invalidQueryOption, isQueryMap } from "../query-arguments.js";
 import { createQueryControl } from "../query-control.js";
 import type {
   CellAsJsOptions,
@@ -23,6 +24,7 @@ import type {
   MigrationReport,
   OpenOptions,
   QueryOptions,
+  QueryParams,
   VectorEmbedding,
   VectorEmbeddingInput
 } from "../types.js";
@@ -130,6 +132,28 @@ function arrowIpcPayload(bytes: Buffer | Uint8Array): Uint8Array {
   return bytes;
 }
 
+function workerQueryParams(params: QueryParams): Readonly<Record<string, unknown>> {
+  if (!isQueryMap(params)) throw new VelrTypeError("query params must be a plain object");
+  let prepared: Record<string, unknown> | undefined;
+  let seen = new WeakSet<object>();
+  for (const [name, value] of Object.entries(params)) {
+    if (!containsUnsupportedParameterValue(value, seen)) continue;
+    if (!Array.isArray(value) || !value.every(isQueryMap)) {
+      throw new VelrTypeError(`parameter ${name} must contain only plain objects, arrays, and supported scalar values`);
+    }
+
+    // Keep each key present so the worker binder rejects a consumed invalid
+    // value. Its normal column projection skips invalid values it never uses.
+    prepared ??= { ...params };
+    prepared[name] = value.map((row) => Object.fromEntries(Object.entries(row).map(([key, cell]) => [
+      key, containsUnsupportedParameterValue(cell, new WeakSet<object>()) ? undefined : cell
+    ])));
+    // An alias in another parameter still needs validation after a partial scan.
+    seen = new WeakSet<object>();
+  }
+  return prepared ?? params;
+}
+
 function deserializeError(error: WorkerError): Error {
   let out: Error;
   if (error.name === "VelrStateError") {
@@ -196,8 +220,15 @@ class WorkerRpc {
     hasResultHandle = false,
     parent?: string
   ): Promise<T> {
+    const invalidOption = invalidQueryOption(options, true);
+    if (invalidOption) throw new VelrTypeError(invalidOption);
     const { signal, ...queryOptions } = options ?? {};
-    const payload = { cypher, options: queryOptions, handle: parent };
+    const params = queryOptions.params == null ? queryOptions.params : workerQueryParams(queryOptions.params);
+    const payload = {
+      cypher,
+      options: params === queryOptions.params ? queryOptions : { ...queryOptions, params },
+      handle: parent
+    };
     if (signal === undefined && queryOptions.timeoutMs === undefined) {
       return this.call<T>(op, payload);
     }
@@ -632,7 +663,7 @@ export class VelrWorker {
   }
 
   /**
-   * Explain query text without executing it; accepts no parameter bindings or options.
+   * Return plan diagnostics using `EXPLAIN`. Accepts no parameter bindings or options.
    *
    * Keep this connection and the returned trace open until reading finishes,
    * then close the trace. Closing the parent invalidates it. Copied `snapshot()`
@@ -647,15 +678,15 @@ export class VelrWorker {
   }
 
   /**
-   * Execute and profile query text, including its writes, and return a trace.
+   * Return plan diagnostics using `EXPLAIN ANALYZE`.
    *
-   * Accepts no parameter bindings or query options. To discard analysis writes,
-   * use `VelrWorkerTx.explainAnalyze()` and roll back its transaction. Keep this
-   * connection and the returned trace open while reading, then close the trace.
+   * Accepts no parameter bindings or query options. Planning may evaluate
+   * intermediate steps in a rollback scope. Graph changes do not persist. The
+   * trace has no actual row counts or execution timings. Keep this connection
+   * and the returned trace open while reading, then close the trace.
    * Copied snapshots and compact strings survive handle closure. Query/runtime
    * failures reject with `VelrError`, invalid host arguments with `VelrTypeError`;
-   * closed or invalidated worker handles may reject with a `VelrStateError`
-   * or `VelrStateError`.
+   * closed or invalidated worker handles may reject with a `VelrStateError`.
    */
   async explainAnalyze(cypher: string): Promise<VelrWorkerExplainTrace> {
     const ref = await this.#rpc.call<WorkerHandleRef>("db.explainAnalyze", { cypher });
@@ -737,7 +768,7 @@ export class VelrWorker {
         });
         Atomics.store(control, 0, 1);
       } catch (err) {
-        writeSharedError(error, err instanceof Error ? err.message : String(err));
+        writeSharedError(error, vectorEmbedderErrorMessage(err));
         Atomics.store(control, 0, -1);
       } finally {
         Atomics.notify(control, 0, 1);
@@ -1070,14 +1101,13 @@ export class VelrWorkerTx extends WorkerHandle {
   }
 
   /**
-   * Explain query text in this transaction without executing it.
+   * Return plan diagnostics using `EXPLAIN` inside this transaction.
    *
    * Accepts no parameter bindings or query options. Keep the trace, transaction,
    * and connection open while reading; close the trace before finalization.
    * Copied snapshots and compact strings remain usable afterward. Query/runtime
    * failures reject with `VelrError`, invalid host arguments with `VelrTypeError`;
-   * closed or invalidated handles may reject with a `VelrStateError` or
-   * `VelrStateError`.
+   * closed or invalidated handles may reject with a `VelrStateError`.
    */
   async explain(cypher: string): Promise<VelrWorkerExplainTrace> {
     const ref = await this.call<WorkerHandleRef>("tx.explain", { cypher });
@@ -1085,9 +1115,10 @@ export class VelrWorkerTx extends WorkerHandle {
   }
 
   /**
-   * Execute and profile query text in this transaction, including its writes.
+   * Return plan diagnostics using `EXPLAIN ANALYZE` inside this transaction.
    *
-   * Changes remain part of this transaction; commit or roll back normally.
+   * Planning may evaluate intermediate steps in a rollback scope. Graph
+   * changes do not persist. The trace has no actual row counts or execution timings.
    * Accepts no parameter bindings or query options. Keep the trace, transaction,
    * and connection open while reading; close the trace before finalization.
    * Copied snapshots and compact strings survive closure. Query/runtime failures

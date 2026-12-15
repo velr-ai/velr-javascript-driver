@@ -16,7 +16,7 @@ for complete method and option contracts.
   Use a driver and runtime from the same release.
 
 ```sh
-npm install @velr-ai/velr@0.2.70
+npm install @velr-ai/velr@0.2.71
 ```
 
 TypeScript declarations and API comments are included. TypeScript users need
@@ -121,10 +121,14 @@ The same query methods are available on connections and transactions:
 ### Parameters and owned values
 
 Bind `$name` separately through `params` keys without `$`. Parameters accept
-`null`, booleans, finite numbers, signed 64-bit `bigint` values, strings, nested
-arrays, and objects with string keys. Use `bigint` for integers outside
-JavaScript's safe integer range. For example, create several nodes from a list
-of records and select them with a bound filter:
+`null`, booleans, finite numbers, NaN, signed 64-bit `bigint` values, strings, nested
+arrays, and plain objects with string keys. Use `bigint` for integers outside
+JavaScript's safe integer range. Convert values such as `Date`, `Map`, and typed
+arrays to a supported representation before binding. Unsupported values and
+unknown query options raise `VelrTypeError`. Both drivers can skip unreferenced
+fields in projected `UNWIND` row batches. Use `timeoutMs` to set a query deadline.
+The following query binds multiple records and then selects them with a bound
+filter.
 
 ```js
 import { Velr } from "@velr-ai/velr";
@@ -252,9 +256,10 @@ reserves the writer slot when it starts. For a read-only snapshot while another
 connection writes, open a separate read-only connection and begin its
 transaction there. Use the transaction handle for all work in that scope.
 
-Direct callbacks must be synchronous: do not pass an `async` function to
-`transaction()`, savepoint helpers, row visitors, or row mappers. Returned
-promises are not awaited. Worker counterparts await supported callbacks.
+Direct callbacks must be synchronous. `transaction()` throws `VelrTypeError`
+for an async callback or a returned promise or thenable. Use
+`VelrWorker.transaction()` for an async transaction callback. Direct savepoint
+helpers, row visitors, and row mappers require synchronous callbacks as well.
 Keep unrelated operations on the same worker serialized until an async
 transaction callback has finished, including across its `await` expressions.
 See the [transaction guide](GUIDE.md#transactions-and-savepoints) for details.
@@ -666,8 +671,9 @@ try {
 }
 ```
 
-Graph shape describes stored data rather than declaring a schema. `explain()`
-does not execute the query; `explainAnalyze()` executes it, including writes.
+Graph shape describes stored data. Both `explain()` and `explainAnalyze()`
+return plan diagnostics. Graph changes do not persist and the trace has no
+actual row counts or execution timings.
 Use `trace.snapshot()` for an owned structured result; copied snapshots and
 strings remain usable after closure. Explain methods accept query text without
 parameter bindings or query options. See the [explain guide](GUIDE.md#explain-plans).
@@ -707,7 +713,7 @@ transaction; vacuum also requires the current schema. Their Cypher equivalents
 are `MIGRATE DATABASE` and `VACUUM DATABASE`. Migrate supported older databases
 before inspecting their graph shape.
 
-Normally npm supplies the runtime. For a custom compatible library, set
+Normally npm supplies the runtime. To use a custom or locally built library, set
 `VELR_NATIVE_LIBRARY` to its absolute path before the first connection opens
 (`VELR_LIB` is an alias). See the [deployment guide](GUIDE.md#deployment-configuration)
 for additional configuration.

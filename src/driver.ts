@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import { types } from "node:util";
 
 import {
   buildQueryOptions,
@@ -28,6 +29,7 @@ import {
   type QueryOptionsRaw
 } from "./ffi/koffi.js";
 import { VelrError, VelrStateError, VelrTypeError, nativeError } from "./errors.js";
+import { invalidQueryOption } from "./query-arguments.js";
 import { createQueryControl, workerQueryControl, type InternalQueryOptions } from "./query-control.js";
 import type {
   CellAsJsOptions,
@@ -83,6 +85,14 @@ function requireOpen(ptr: NativePointer, what: string): NativePointer {
   return ptr;
 }
 
+function requireSynchronousResult(result: unknown, message: string): void {
+  if (result !== null && (typeof result === "object" || typeof result === "function") &&
+      "then" in result && typeof result.then === "function") {
+    if (types.isPromise(result)) void result.catch(() => {});
+    throw new VelrTypeError(message);
+  }
+}
+
 function arrowIpcBuffer(bytes: Buffer | Uint8Array): Buffer {
   if (!(bytes instanceof Uint8Array)) {
     throw new VelrTypeError("Arrow IPC bytes must be a Buffer or Uint8Array");
@@ -99,6 +109,8 @@ function withQueryOptions<T>(
   options: InternalQueryOptions | undefined,
   run: (raw: QueryOptionsRaw | null, control: NativePointer) => T
 ): T {
+  const invalidOption = invalidQueryOption(options);
+  if (invalidOption) throw new VelrTypeError(invalidOption);
   const borrowed = options?.[workerQueryControl];
   const owned = borrowed === undefined && options?.timeoutMs !== undefined
     ? createQueryControl(options.timeoutMs)
@@ -113,6 +125,13 @@ function withQueryOptions<T>(
   } finally {
     owned?.free();
   }
+}
+
+function explainIndex(index: number, name: string): number {
+  if (!Number.isSafeInteger(index) || index < 0) {
+    throw new VelrTypeError(`${name} must be a non-negative safe integer`);
+  }
+  return index;
 }
 
 /**
@@ -641,7 +660,7 @@ export class Velr implements ParentHandle {
    *
    * The transaction commits when `fn` returns successfully and rolls back when
    * `fn` throws, unless the callback has already committed or rolled back.
-   * The callback must be synchronous: a returned promise is not awaited.
+   * An async callback or a returned thenable throws `VelrTypeError`.
    * Use `VelrWorker.transaction()` for asynchronous callbacks. The return value
    * of `fn` is returned unchanged; transaction failures throw `VelrError`.
    * Consume and close result handles before the callback ends; copied cells,
@@ -653,10 +672,13 @@ export class Velr implements ParentHandle {
    * Callback errors propagate unless rollback cleanup itself throws.
    */
   transaction<T>(fn: (tx: VelrTx) => T): T {
+    const asyncMessage = "transaction() requires a synchronous callback; use VelrWorker.transaction() for asynchronous work";
+    if (types.isAsyncFunction(fn)) throw new VelrTypeError(asyncMessage);
     const tx = this.beginTx();
     let committed = false;
     try {
       const result = fn(tx);
+      requireSynchronousResult(result, asyncMessage);
       if (!tx.closed) tx.commit();
       committed = true;
       return result;
@@ -689,7 +711,7 @@ export class Velr implements ParentHandle {
   }
 
   /**
-   * Build an explain trace without executing the query.
+   * Return plan diagnostics using `EXPLAIN`.
    *
    * Accepts query text only, without parameter bindings or query options.
    * Keep this connection and the returned trace open while reading it; closing
@@ -707,11 +729,12 @@ export class Velr implements ParentHandle {
   }
 
   /**
-   * Execute the query, including its writes, and return an analyzed explain trace.
+   * Return plan diagnostics using `EXPLAIN ANALYZE`.
    *
    * Accepts query text only, without parameter bindings or query options.
-   * Use `VelrTx.explainAnalyze()` and roll back that transaction when analysis
-   * writes should be discarded. Keep this connection and the trace open while
+   * Planning may evaluate intermediate steps in a rollback scope. Graph
+   * changes do not persist. The trace has no actual row counts or execution
+   * timings. Keep this connection and the trace open while
    * reading it, then close the trace. Copied snapshots and strings survive
    * closure; the live trace does not. Query/runtime failures throw `VelrError`,
    * invalid host arguments throw `VelrTypeError`, and a closed connection
@@ -1167,7 +1190,7 @@ export class ExplainTrace implements ChildHandle {
   planMeta(planIdx: number): ExplainPlanMeta {
     const raw: ExplainPlanMetaRaw = {};
     checkNoErr(
-      getBindings().lib.velr_explain_trace_plan_meta(this.ptr(), planIdx, raw),
+      getBindings().lib.velr_explain_trace_plan_meta(this.ptr(), explainIndex(planIdx, "plan index"), raw),
       "explain plan metadata"
     );
     return {
@@ -1180,7 +1203,7 @@ export class ExplainTrace implements ChildHandle {
   /** Return the number of steps in a plan. */
   stepCount(planIdx: number): number {
     return sizeToNumber(
-      getBindings().lib.velr_explain_trace_step_count(this.ptr(), planIdx),
+      getBindings().lib.velr_explain_trace_step_count(this.ptr(), explainIndex(planIdx, "plan index")),
       "explain step count"
     );
   }
@@ -1189,7 +1212,9 @@ export class ExplainTrace implements ChildHandle {
   stepMeta(planIdx: number, stepIdx: number): ExplainStepMeta {
     const raw: ExplainStepMetaRaw = {};
     checkNoErr(
-      getBindings().lib.velr_explain_trace_step_meta(this.ptr(), planIdx, stepIdx, raw),
+      getBindings().lib.velr_explain_trace_step_meta(
+        this.ptr(), explainIndex(planIdx, "plan index"), explainIndex(stepIdx, "step index"), raw
+      ),
       "explain step metadata"
     );
     return {
@@ -1207,7 +1232,9 @@ export class ExplainTrace implements ChildHandle {
   /** Return the number of SQL statements attached to a step. */
   statementCount(planIdx: number, stepIdx: number): number {
     return sizeToNumber(
-      getBindings().lib.velr_explain_trace_statement_count(this.ptr(), planIdx, stepIdx),
+      getBindings().lib.velr_explain_trace_statement_count(
+        this.ptr(), explainIndex(planIdx, "plan index"), explainIndex(stepIdx, "step index")
+      ),
       "explain statement count"
     );
   }
@@ -1218,9 +1245,9 @@ export class ExplainTrace implements ChildHandle {
     checkNoErr(
       getBindings().lib.velr_explain_trace_statement_meta(
         this.ptr(),
-        planIdx,
-        stepIdx,
-        stmtIdx,
+        explainIndex(planIdx, "plan index"),
+        explainIndex(stepIdx, "step index"),
+        explainIndex(stmtIdx, "statement index"),
         raw
       ),
       "explain statement metadata"
@@ -1240,10 +1267,10 @@ export class ExplainTrace implements ChildHandle {
     checkNoErr(
       getBindings().lib.velr_explain_trace_sqlite_plan_detail(
         this.ptr(),
-        planIdx,
-        stepIdx,
-        stmtIdx,
-        detailIdx,
+        explainIndex(planIdx, "plan index"),
+        explainIndex(stepIdx, "step index"),
+        explainIndex(stmtIdx, "statement index"),
+        explainIndex(detailIdx, "detail index"),
         raw
       ),
       "sqlite plan detail"
@@ -1481,7 +1508,7 @@ export class VelrTx implements ParentHandle, ChildHandle {
   }
 
   /**
-   * Explain query text inside this transaction without executing it.
+   * Return plan diagnostics using `EXPLAIN` inside this transaction.
    *
    * Parameter bindings and query options are not accepted. The returned trace
    * requires this transaction and its connection to stay open; close it before
@@ -1498,9 +1525,10 @@ export class VelrTx implements ParentHandle, ChildHandle {
   }
 
   /**
-   * Execute and profile query text inside this transaction, including writes.
+   * Return plan diagnostics using `EXPLAIN ANALYZE` inside this transaction.
    *
-   * Changes remain part of this transaction; commit or roll back normally.
+   * Planning may evaluate intermediate steps in a rollback scope. Graph
+   * changes do not persist. The trace has no actual row counts or execution timings.
    * Parameter bindings and query options are not accepted. Keep this transaction,
    * its connection, and the returned trace open while reading, then close the
    * trace before finalizing the transaction. Copied snapshots and strings survive
@@ -1534,20 +1562,13 @@ export class VelrTx implements ParentHandle, ChildHandle {
    *
    * The savepoint is released when `fn` returns successfully and rolled back
    * when `fn` throws, unless the callback already consumed it. Return values
-   * are passed through. The callback must be synchronous; promises are not
-   * awaited. Use the worker API for async callbacks.
+   * are passed through. Async callbacks throw `VelrTypeError` before the
+   * savepoint opens. If the callback returns a thenable, the helper throws
+   * `VelrTypeError` and rolls back an active savepoint. Use the worker API for
+   * async callbacks.
    */
   withSavepoint<T>(fn: (savepoint: Savepoint) => T): T {
-    const savepoint = this.savepoint();
-    let completed = false;
-    try {
-      const result = fn(savepoint);
-      if (!savepoint.closed) savepoint.release();
-      completed = true;
-      return result;
-    } finally {
-      if (!completed && !savepoint.closed) savepoint.rollback();
-    }
+    return this.#runInSavepoint("withSavepoint()", () => this.savepoint(), fn);
   }
 
   /**
@@ -1579,14 +1600,27 @@ export class VelrTx implements ParentHandle, ChildHandle {
    * Run a function inside a named savepoint.
    *
    * The savepoint is released on success and rolled back on failure, unless the
-   * callback already consumed it. The callback must be synchronous; promises
-   * are not awaited. Use the worker API for async callbacks.
+   * callback already consumed it. Async callbacks throw `VelrTypeError`
+   * before the savepoint opens. If the callback returns a thenable, the helper
+   * throws `VelrTypeError` and rolls back an active savepoint. Use the worker
+   * API for async callbacks.
    */
   withSavepointNamed<T>(name: string, fn: (savepoint: Savepoint) => T): T {
-    const savepoint = this.savepointNamed(name);
+    return this.#runInSavepoint("withSavepointNamed()", () => this.savepointNamed(name), fn);
+  }
+
+  #runInSavepoint<T>(
+    method: string,
+    open: () => Savepoint,
+    fn: (savepoint: Savepoint) => T
+  ): T {
+    const asyncMessage = `${method} requires a synchronous callback. Use VelrWorker for asynchronous work.`;
+    if (types.isAsyncFunction(fn)) throw new VelrTypeError(asyncMessage);
+    const savepoint = open();
     let completed = false;
     try {
       const result = fn(savepoint);
+      requireSynchronousResult(result, asyncMessage);
       if (!savepoint.closed) savepoint.release();
       completed = true;
       return result;

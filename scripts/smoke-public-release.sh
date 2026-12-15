@@ -37,23 +37,29 @@ npm install --no-audit --no-fund ./*.tgz
 node smoke-packaged-cancellation.mjs
 
 if [[ "$gds" == true ]]; then
-  node --input-type=module <<'JS'
-import { Velr } from "@velr-ai/velr";
-import { Gds } from "@velr-ai/velr-gds";
+  node --input-type=commonjs <<'JS'
+const { Velr } = require("@velr-ai/velr");
 
-const db = Velr.open(null, { extensions: [new Gds()] });
-try {
-  if (!db.query("RETURN gds.version() AS version")[0]?.version) {
-    throw new Error("GDS function unavailable in the installed package");
+(async () => {
+  const { Gds } = await import("@velr-ai/velr-gds");
+  const db = Velr.open(null, { extensions: [new Gds()] });
+  try {
+    if (!db.query("RETURN gds.version() AS version")[0]?.version) {
+      throw new Error("GDS function unavailable in the installed package");
+    }
+  } finally {
+    db.close();
   }
-} finally {
-  db.close();
-}
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
 JS
 fi
 
 for addon in import ontology; do
   if [[ -f "$addon.test.mjs" ]]; then
+    node --input-type=commonjs -e 'import(process.argv[1]).catch(error => { throw error; })' "@velr-ai/velr-$addon"
     node --test "$addon.test.mjs"
   fi
 done
